@@ -50,6 +50,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 #bubble button{position:absolute;right:4px;top:4px;width:26px;margin:0;padding:0;border:0;background:none;color:inherit}
 #gps{position:fixed;top:10px;right:10px;z-index:4;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 #gps #detail{width:auto;margin:0;padding:8px 10px;background:var(--night);color:var(--snow);border-radius:8px;box-shadow:0 2px 8px #0006}
+#gps #used{padding:5px 10px;font-size:12px;font-variant-numeric:tabular-nums}
 #gps button{width:auto;margin:0;padding:10px 14px;background:var(--night);box-shadow:0 2px 8px #0006}
 #gpsmsg,.gpsnote{max-width:240px;background:var(--snow);color:var(--night);padding:8px 10px;border-radius:10px;font-size:13px;white-space:pre-line}
 #destbox{width:min(290px,calc(100vw - 20px));background:var(--night);color:var(--snow);padding:10px;border-radius:12px;box-shadow:0 4px 14px #0008}
@@ -101,7 +102,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <p id="imphint"></p>
 <div class="row"><button id="impcancel">Cancel</button><button id="impfit" hidden>Load area here</button><button id="impgo" style="background:var(--lamp);color:#1b1405;font-weight:700;border:0">Import</button></div>
 </div></div>
-<div id="gps"><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button>
+<div id="gps"><button id="used" title="Map data downloaded. Tap to reset">⬇ 0 kB</button><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button>
 <select id="detail" aria-label="Map while following"><option value="full">Full detail</option><option value="saver">Data saver</option><option value="off">No detailed map</option></select><button id="destbtn">🏁 Destination</button>
 <div id="destbox" hidden><input id="dest" type="search" placeholder="Address or street" autocomplete="off" aria-label="Destination address"><div id="desthits"></div>
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
@@ -198,6 +199,23 @@ function gridFor(w,h){
 const shoelace=p=>Math.abs(p.reduce((a,q,i)=>{const r=p[(i+1)%p.length];return a+(q.x*r.z-r.x*q.z)},0))/2;
 const segHit=(ax,ay,bx,by,cx,cy,dx,dy)=>{const d=(bx-ax)*(dy-cy)-(by-ay)*(dx-cx);if(!d)return false;const t=((cx-ax)*(dy-cy)-(cy-ay)*(dx-cx))/d,u=((cx-ax)*(by-ay)-(cy-ay)*(bx-ax))/d;return t>=0&&t<=1&&u>=0&&u<=1};
 
+// Data counter: every download goes through fetch. The size on the wire is used where the server tells it.
+let used=0;
+const showUsed=()=>{$('used').textContent='⬇ '+(used<1e6?Math.round(used/1e3)+' kB':used<1e9?(used/1e6).toFixed(1)+' MB':(used/1e9).toFixed(2)+' GB')};
+$('used').onclick=()=>{used=0;showUsed()};
+const plainFetch=window.fetch.bind(window);
+window.fetch=async(...a)=>{
+  const r=await plainFetch(...a);
+  const size=+r.headers.get('content-length');
+  if(size){used+=size;showUsed()}
+  else if(r.body){
+    // no size given: count what arrives. Text is sent compressed, so compress it again to estimate what was sent
+    let body=r.clone().body;
+    if(/json|xml|text|javascript|gml/i.test(r.headers.get('content-type')||'')&&window.CompressionStream)body=body.pipeThrough(new CompressionStream('gzip'));
+    (async()=>{const rd=body.getReader();for(;;){const {done,value}=await rd.read();if(done)break;used+=value.length;showUsed()}})().catch(()=>{});
+  }
+  return r;
+};
 async function json(u,opt){const r=await fetch(u,opt);if(!r.ok)throw new Error(new URL(u).host+' answered '+r.status);return r.json()}
 // The same address question is only asked once a fortnight
 async function cachedJson(u){const hit=await idb.get('adr:'+u);if(hit)return hit;const d=await json(u);if(d.adresser?.length)idb.put('adr:'+u,d);return d}
@@ -3184,7 +3202,7 @@ function clearRoute(msg){
   routeRun++;route=null;wanted=null;dropTiles();far.dirty=true;$('destclear').hidden=true;destSay(msg||'');
 }
 // the route in even 10 m steps, with its direction
-function samples(pts){
+function routeSamples(pts){
   const out=[];let k=1;
   for(let s=0;s<=pts[pts.length-1].s;s+=10){
     while(k<pts.length-1&&pts[k].s<s)k++;
@@ -3366,7 +3384,7 @@ function farHeight(lat,lon){
 }
 // the whole route, a few kilometres at a time, from the start
 async function preload(run){
-  const all=samples(route.pts), long_=all[all.length-1].s>1e5, per=long_?100:50, res=long_?8:5;
+  const all=routeSamples(route.pts), long_=all[all.length-1].s>1e5, per=long_?100:50, res=long_?8:5;
   let done=0,failed=0,noRoads=false,i=0;
   const note=()=>destSay(route.text+'\n'+(done<all.length-1?'Loading the route: '+Math.round(100*done/all.length)+' %':failed?'Route loaded, but '+failed+' parts are missing.':noRoads?'Route loaded. Some side roads are missing.':'The whole route is loaded.'));
   note();
