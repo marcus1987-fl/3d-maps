@@ -49,6 +49,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 #bubble::after{content:"";position:absolute;left:50%;bottom:-8px;margin-left:-8px;border:8px solid transparent;border-bottom:0;border-top-color:var(--snow)}
 #bubble button{position:absolute;right:4px;top:4px;width:26px;margin:0;padding:0;border:0;background:none;color:inherit}
 #gps{position:fixed;top:10px;right:10px;z-index:4;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+#gps #detail{width:auto;margin:0;padding:8px 10px;background:var(--night);color:var(--snow);border-radius:8px;box-shadow:0 2px 8px #0006}
 #gps button{width:auto;margin:0;padding:10px 14px;background:var(--night);box-shadow:0 2px 8px #0006}
 #gpsmsg,.gpsnote{max-width:240px;background:var(--snow);color:var(--night);padding:8px 10px;border-radius:10px;font-size:13px;white-space:pre-line}
 #destbox{width:min(290px,calc(100vw - 20px));background:var(--night);color:var(--snow);padding:10px;border-radius:12px;box-shadow:0 4px 14px #0008}
@@ -100,7 +101,8 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <p id="imphint"></p>
 <div class="row"><button id="impcancel">Cancel</button><button id="impfit" hidden>Load area here</button><button id="impgo" style="background:var(--lamp);color:#1b1405;font-weight:700;border:0">Import</button></div>
 </div></div>
-<div id="gps"><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button><button id="destbtn">🏁 Destination</button>
+<div id="gps"><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button>
+<select id="detail" aria-label="Map while following"><option value="full">Full detail</option><option value="saver">Data saver</option><option value="off">No detailed map</option></select><button id="destbtn">🏁 Destination</button>
 <div id="destbox" hidden><input id="dest" type="search" placeholder="Address or street" autocomplete="off" aria-label="Destination address"><div id="desthits"></div>
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
@@ -2854,8 +2856,9 @@ function routeExit(q,dir,length){
 }
 // everything an area needs, without touching what is on screen
 async function fetchArea(b){
-  const soft=p=>p.catch(()=>null), px=1.2e6;
-  const [o,dtm,dom,nv,map]=await Promise.all([osm(b),raster('dtm',b,px),soft(raster('dom',b,px)),soft(nvdb(b)),soft(mapImage(b,true))]);
+  const soft=p=>p.catch(()=>null), save=$('detail').value==='saver', px=save?2.5e5:1.2e6;
+  const picture=save?getMap($('url').value.trim(),$('layer').value,768,'1.1.1',b,true).then(img=>({img:blank(img)?null:img})):mapImage(b,true);
+  const [o,dtm,dom,nv,map]=await Promise.all([osm(b),raster('dtm',b,px),save?null:soft(raster('dom',b,px)),soft(nvdb(b)),soft(picture)]);
   const sea=o.some(e=>e.tags&&e.tags.natural==='coastline');
   return{b,h:fromRaster(b,dtm,sea),o,dom,dtm,nv,sea,img:map&&map.img};
 }
@@ -2887,6 +2890,7 @@ function swapArea(n){
 }
 // Looks ahead a couple of times a second while the car is being followed
 function gpsAhead(){
+  if($('detail').value==='off'){lightGround();return}
   if(!gps.follow||!gps.pos||$('load').disabled)return;
   const q=local(gps.pos.lat,gps.pos.lon), out=!inner(q,5);
   let dir=null;
@@ -2911,10 +2915,16 @@ function gpsAhead(){
 // Far from the model (starting GPS somewhere else): an ordinary load, with the progress bar
 async function carArea(){
   const f=gps.fix;
-  if(!gps.follow||$('load').disabled||performance.now()-gps.loaded<15000)return;
+  if(!gps.follow||$('detail').value==='off'||$('load').disabled||performance.now()-gps.loaded<15000)return;
   if(box){const q=local(f.lat,f.lon);if(Math.abs(q.x)<box.w/2+300&&Math.abs(q.z)<box.h/2+300)return}
   ahead.next=null;gps.loaded=performance.now();gps.y=null;
-  await loadArea(areaBox(f.lat,f.lon,1000));
+  if($('detail').value==='saver'&&box&&data){
+    if(ahead.busy)return;
+    ahead.busy=true;gpsSay('Loading the map here…');
+    try{const n=await fetchArea(areaBox(f.lat,f.lon,1000));if(gps.id!==null&&gps.follow){swapArea(n);gps.framed=null}}
+    catch(e){console.warn(e)}
+    ahead.busy=false;
+  }else await loadArea(areaBox(f.lat,f.lon,1000));
   gps.loaded=performance.now();
 }
 function gpsFix(p){
@@ -2943,13 +2953,15 @@ function gpsFrame(t){
   let q=local(gps.pos.lat,gps.pos.lon);
   if(t-ahead.at>500){ahead.at=t;gpsAhead();q=local(gps.pos.lat,gps.pos.lon)}
   // past the edge the car is still shown while the next area is on its way
-  if(!inside(q)&&!gps.follow){car.visible=false;return}
+  if(!inside(q)&&!gps.follow&&!route&&$('detail').value!=='off'){car.visible=false;return}
   let dir=null;
   if(gps.heading!==null){const e=Math.sin(gps.heading),n=Math.cos(gps.heading);dir={x:e*box.ux+n*box.uy,z:e*box.uy-n*box.ux}}
   const on=carSnap(q,dir,Math.max(10,Math.min(30,gps.fix.acc)));
-  const low=inside(q)?null:farHeight(gps.pos.lat,gps.pos.lon);
+  const way=inside(q)?null:farSnap(gps.pos.lat,gps.pos.lon);
+  if(way)q=local(way.lat,way.lon);
+  const low=inside(q)?null:way?way.h:farHeight(gps.pos.lat,gps.pos.lon)??lightHeight(gps.pos.lat,gps.pos.lon);
   let y=inside(q)?ground(q.x,q.z)+.3:low!==null?(low-data.h.min)*EX+.3:gps.y!==null?gps.y:car.position.y;
-  gps.tunnel=!!(on&&on.tunnel);
+  gps.tunnel=!!(on&&on.tunnel)||!!(way&&way.kind==='tunnel');
   if(on){
     q={x:on.x,z:on.z};y=on.y+.15;
     // without a heading from the phone, keep the way the car already faces
@@ -2995,6 +3007,13 @@ $('gpsbtn').onclick=()=>{
     if(e.code===1)gpsStop(blocked());else if(!gps.tunnel)gpsSay('No position yet ('+e.message+').');
   },{enableHighAccuracy:true,maximumAge:1000,timeout:20000});
   navigator.wakeLock?.request('screen').then(l=>{gps.lock=l}).catch(()=>{});
+};
+try{$('detail').value=localStorage.getItem('detail')||'full'}catch(e){}
+if(!$('detail').value)$('detail').value='full';
+$('detail').onchange=()=>{
+  try{localStorage.setItem('detail',$('detail').value)}catch(e){}
+  ahead.next=null;gps.loaded=-1e9;
+  if($('detail').value!=='off'){for(const t of light.tiles.values())dropLight(t);light.tiles.clear();if(gps.fix&&gps.id!==null)carArea()}
 };
 $('gpsfollow').onclick=()=>{gps.follow=!gps.follow;gps.framed=null;$('gpsfollow').textContent=gps.follow?'Following car':'Follow car'};
 
@@ -3419,6 +3438,63 @@ function drawRoute(){
   far.flag.rotation.x=Math.PI;far.flag.position.set(end.x,end.y+12,end.z);far.flag.renderOrder=10;scene.add(far.flag);
 }
 // the low-detail layer lives in map coordinates, so it moves when a new detailed area takes over
+// the nearest place on the corridor road, for when there is no detailed model under the car
+function farSnap(lat,lon){
+  let best=30,hit=null;
+  const a=Math.round(lat*2000),b=Math.round(lon*1000);
+  for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)for(const p of far.grid.get((a+i)+','+(b+j))||[]){const d=metres(p,{lat,lon});if(d<best){best=d;hit=p}}
+  if(!hit)return null;
+  const along=Math.max(-5,Math.min(5,(lon-hit.lon)*hit.kx*hit.e+(lat-hit.lat)*111320*hit.n));
+  return{lat:hit.lat+hit.n*along/111320,lon:hit.lon+hit.e*along/hit.kx,h:hit.h,kind:hit.kind};
+}
+// With the detailed map off and no corridor here: rough squares of ground around and ahead of the car, a few tens of kB each
+const light={tiles:new Map()};
+function lightGround(){
+  if(!gps.follow||!gps.pos||farHeight(gps.pos.lat,gps.pos.lon)!==null||(route&&routeNear(gps.pos).dist<60))return;
+  const dLat=1000/111320, dLon=1000/(111320*Math.cos(Math.round(gps.pos.lat)*Math.PI/180)), at=[];
+  const h=gps.heading, spots=[gps.pos];
+  if(h!==null&&gps.speed>1)for(const m of [500,1100])spots.push(moved(gps.pos,h,m));
+  for(const p of spots)for(const [e,n] of [[0,0],[300,0],[-300,0],[0,300],[0,-300]]){
+    const i=Math.floor((p.lon/dLon)+e/1000), j=Math.floor(p.lat/dLat+n/1000), key=i+','+j;
+    if(!light.tiles.has(key))at.push({key,b:{W:i*dLon,E:(i+1)*dLon,S:j*dLat,Nn:(j+1)*dLat,aw:1000,ah:1000}});
+  }
+  let loading=[...light.tiles.values()].filter(t=>!t.mesh&&!t.failed).length;
+  for(const {key,b} of at){
+    if(loading>=3)break;
+    if(light.tiles.has(key))continue;
+    const t={b};light.tiles.set(key,t);loading++;
+    Promise.all([raster('dtm',b,48*48),getMap('https://wms.geonorge.no/skwms1/wms.topo','topo',256,'1.1.1',b,true).catch(()=>null)]).then(([dtm,img])=>{
+      if(light.tiles.get(key)!==t)return;
+      const n=17;t.n=n;t.h=[];const uv=[],idx=[];
+      for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+        const v=dtm.v[Math.round(j/(n-1)*(dtm.h-1))*dtm.w+Math.round(i/(n-1)*(dtm.w-1))];
+        t.h.push(v>-100&&v<3000?v:0);uv.push(i/(n-1),1-j/(n-1));
+        if(i<n-1&&j<n-1){const a=j*n+i;idx.push(a,a+n,a+1,a+1,a+n,a+n+1)}
+      }
+      const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*n*3),3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setIndex(idx);
+      let tex=null;if(img){const c=document.createElement('canvas');c.width=img.width;c.height=img.height;c.getContext('2d').drawImage(img,0,0);tex=new THREE.CanvasTexture(c)}
+      t.mesh=new THREE.Mesh(geo,holed(new THREE.MeshLambertMaterial({color:tex?'#ffffff':'#8fa08a',map:tex}),true));t.mesh.frustumCulled=false;far.group.add(t.mesh);
+      if(box&&data)placeLight(t);
+      // only the squares nearest the car are kept
+      const old=[...light.tiles].filter(([,v])=>v.mesh).sort((a,b)=>metres(gps.pos||{lat:0,lon:0},{lat:b[1].b.S,lon:b[1].b.W})-metres(gps.pos||{lat:0,lon:0},{lat:a[1].b.S,lon:a[1].b.W}));
+      while(old.length>24){const [k,v]=old.shift();dropLight(v);light.tiles.delete(k)}
+    }).catch(()=>{t.failed=true;setTimeout(()=>light.tiles.get(key)===t&&light.tiles.delete(key),15000)});
+  }
+}
+function placeLight(t){
+  const {b,n,h}=t,P=t.mesh.geometry.attributes.position;
+  for(let j=0;j<n;j++)for(let i=0;i<n;i++){const q=local(b.Nn-(b.Nn-b.S)*j/(n-1),b.W+(b.E-b.W)*i/(n-1));P.setXYZ(j*n+i,q.x,(h[j*n+i]-data.h.min)*EX-.8,q.z)}
+  P.needsUpdate=true;t.mesh.geometry.computeVertexNormals();
+}
+function dropLight(t){if(!t.mesh)return;far.group.remove(t.mesh);t.mesh.geometry.dispose();t.mesh.material.map?.dispose();t.mesh.material.dispose()}
+function lightHeight(lat,lon){
+  for(const t of light.tiles.values()){
+    const {b,n,h}=t;if(!t.mesh||lon<b.W||lon>b.E||lat<b.S||lat>b.Nn)continue;
+    const fx=Math.min(n-1.001,(lon-b.W)/(b.E-b.W)*(n-1)),fz=Math.min(n-1.001,(b.Nn-lat)/(b.Nn-b.S)*(n-1)),i=fx|0,j=fz|0,a=fx-i,c=fz-j,v=(x,y)=>h[y*n+x];
+    return(v(i,j)*(1-a)+v(i+1,j)*a)*(1-c)+(v(i,j+1)*(1-a)+v(i+1,j+1)*a)*c;
+  }
+  return null;
+}
 function farSync(t){
   if(!box||!data)return;
   const key=box.lat+','+box.lon+','+box.w+','+data.h.min+','+EX+','+(roadNet?roadNet.net.length:0);
@@ -3426,7 +3502,7 @@ function farSync(t){
   if(!moved_&&!(far.dirty&&t-far.at>1500))return;
   far.key=key;far.at=t;far.dirty=false;
   far.hole.value.set(box.w/2,box.h/2);
-  if(moved_)for(const tile_ of far.tiles)placeTile(tile_);
+  if(moved_){for(const tile_ of far.tiles)placeTile(tile_);for(const l of light.tiles.values())if(l.mesh)placeLight(l)}
   drawRoute();
 }
 function routeFix(f){
