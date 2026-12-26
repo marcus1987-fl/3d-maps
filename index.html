@@ -96,7 +96,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <p id="imphint"></p>
 <div class="row"><button id="impcancel">Cancel</button><button id="impfit" hidden>Load area here</button><button id="impgo" style="background:var(--lamp);color:#1b1405;font-weight:700;border:0">Import</button></div>
 </div></div>
-<div id="gps"><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button><div id="gpsmsg" role="status" hidden></div></div>
+<div id="gps"><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
 <details open><summary><span style="font-size:20px">Street in 3D</span></summary>
 <progress id="bar" max="1" hidden></progress>
@@ -129,6 +129,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <label><input type="checkbox" data-g="trees" checked> Trees</label>
 <label><input type="checkbox" data-g="rails" checked> Railways</label>
 <label><input type="checkbox" data-g="water" checked> Water</label>
+<label><input type="checkbox" data-g="pistes" checked> Cross-country tracks (winter mode)</label>
 <label><input type="checkbox" data-g="street" checked> Fences, walls and street furniture</label>
 <label><input type="checkbox" id="xray"> See through the terrain (shows tunnels)</label>
 <label>Minimum rock cover over tunnels (m)<input id="cover" type="number" min="0" max="50" value="5"></label>
@@ -274,8 +275,8 @@ async function osm(b){
 }
 async function osmBox(b,bbox,tile){
   const bb=bbox.join(',');
-  const q=`[out:json][timeout:60];(way[building](${bb});way[highway](${bb});relation[building](${bb});node[highway=street_lamp](${bb});node[natural=tree](${bb});way[railway~"^(rail|light_rail|narrow_gauge|funicular|tram|subway)$"][tunnel!="building_passage"](${bb});way[aerialway](${bb});way[power=line](${bb});node[aerialway~"^(pylon|station)$"](${bb});node[power=tower](${bb});way[natural=water](${bb});relation[natural=water](${bb});way[waterway=riverbank](${bb});way[waterway~"^(river|stream|canal)$"](${bb});way[natural=coastline](${bb});way[barrier~"^(fence|wall|hedge|guard_rail|retaining_wall|city_wall|handrail)$"](${bb});way[man_made=pier](${bb});node[highway~"^(crossing|traffic_signals|bus_stop)$"](${bb});node[amenity=bench](${bb}););out geom;`;
-  const ckey='osm5:'+bbox.map(n=>n.toFixed(4)).join(',');
+  const q=`[out:json][timeout:60];(way[building](${bb});way[highway](${bb});relation[building](${bb});node[highway=street_lamp](${bb});node[natural=tree](${bb});way[railway~"^(rail|light_rail|narrow_gauge|funicular|tram|subway)$"][tunnel!="building_passage"](${bb});way[aerialway](${bb});way[power=line](${bb});node[aerialway~"^(pylon|station)$"](${bb});node[power=tower](${bb});way[natural=water](${bb});relation[natural=water](${bb});way[waterway=riverbank](${bb});way[waterway~"^(river|stream|canal)$"](${bb});way[natural=coastline](${bb});way["piste:type"~"nordic"](${bb});relation["piste:type"~"nordic"](${bb});relation[route=ski](${bb});way[barrier~"^(fence|wall|hedge|guard_rail|retaining_wall|city_wall|handrail)$"](${bb});way[man_made=pier](${bb});node[highway~"^(crossing|traffic_signals|bus_stop)$"](${bb});node[amenity=bench](${bb}););out geom;`;
+  const ckey='osm6:'+bbox.map(n=>n.toFixed(4)).join(',');
   const cached=await idb.get(ckey);if(cached)return cached;
   const failed=[], hosts=['https://overpass-api.de','https://overpass.private.coffee','https://maps.mail.ru/osm/tools/overpass'];
   try{
@@ -1099,14 +1100,17 @@ function xray(){
   if(!terrainMat)return;
   const on=$('xray').checked;terrainMat.transparent=on;terrainMat.opacity=on?.35:1;terrainMat.depthWrite=!on;terrainMat.needsUpdate=true;
 }
+// winter: snow on the terrain and ice on the water, switched without rebuilding
+const snowU={value:0}, iceU={value:0};
 function cutToOutline(mat,poly){
   const ground_=!!mat.isMeshLambertMaterial;
   mat.onBeforeCompile=sh=>{
     const pts=Array.from({length:128},(_,i)=>poly&&poly[i]?new THREE.Vector2(poly[i].x,poly[i].z):new THREE.Vector2());
     sh.uniforms.uPoly={value:pts};sh.uniforms.uCount={value:poly?Math.min(128,poly.length):0};
-    if(ground_)Object.assign(sh.uniforms,portalU);
+    if(ground_){Object.assign(sh.uniforms,portalU);sh.uniforms.uSnow=mat.userData.snow?snowU:{value:0};
+      sh.fragmentShader=sh.fragmentShader.replace('#include <map_fragment>','#include <map_fragment>\ndiffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.95,.98),uSnow*.82);')}
     sh.vertexShader='varying vec2 vOut;varying float vUp;\n'+sh.vertexShader.replace('#include <begin_vertex>','vOut=position.xz;vUp=position.y;\n#include <begin_vertex>');
-    sh.fragmentShader='uniform vec2 uPoly[128];uniform int uCount;varying vec2 vOut;varying float vUp;\n'+(ground_?'uniform sampler2D uPortal;uniform vec2 uPortalSize;uniform float uPortalOn;\n':'')+sh.fragmentShader.replace('#include <clipping_planes_fragment>',`#include <clipping_planes_fragment>
+    sh.fragmentShader='uniform vec2 uPoly[128];uniform int uCount;varying vec2 vOut;varying float vUp;\n'+(ground_?'uniform float uSnow;uniform sampler2D uPortal;uniform vec2 uPortalSize;uniform float uPortalOn;\n':'')+sh.fragmentShader.replace('#include <clipping_planes_fragment>',`#include <clipping_planes_fragment>
       if(uCount>0){bool ins=false;
         for(int i=0;i<128;i++){if(i>=uCount)break;int j=i==0?uCount-1:i-1;vec2 a=uPoly[i],b=uPoly[j];
           if((a.y>vOut.y)!=(b.y>vOut.y)&&vOut.x<(b.x-a.x)*(vOut.y-a.y)/(b.y-a.y)+a.x)ins=!ins;}
@@ -1289,14 +1293,14 @@ function shoreTexture(polys,seaY){
 function waterMaterial(shore){
   return new THREE.ShaderMaterial({
     transparent:true,depthWrite:false,side:THREE.DoubleSide,
-    uniforms:{uTime:clockU,uShore:{value:shore},uSize:{value:new THREE.Vector2(box.w,box.h)},uSun:{value:sun.position.clone().normalize()}},
+    uniforms:{uIce:iceU,uTime:clockU,uShore:{value:shore},uSize:{value:new THREE.Vector2(box.w,box.h)},uSun:{value:sun.position.clone().normalize()}},
     vertexShader:`attribute vec2 flow;varying vec3 vPos;varying vec2 vFlow;
       void main(){
         #include <begin_vertex>
         vFlow=flow;vPos=(modelMatrix*vec4(transformed,1.0)).xyz;
         gl_Position=projectionMatrix*viewMatrix*vec4(vPos,1.0);
       }`,
-    fragmentShader:`uniform float uTime;uniform sampler2D uShore;uniform vec2 uSize;uniform vec3 uSun;varying vec3 vPos;varying vec2 vFlow;
+    fragmentShader:`uniform float uIce;uniform float uTime;uniform sampler2D uShore;uniform vec2 uSize;uniform vec3 uSun;varying vec3 vPos;varying vec2 vFlow;
       float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
       // value noise with its slope
       vec3 noised(vec2 p){
@@ -1325,7 +1329,8 @@ function waterMaterial(shore){
         float foam=(1.0-smoothstep(0.01,0.07,shore))*smoothstep(0.35,0.75,noised(p/1.8+uTime*0.35).x);
         col=mix(col,vec3(0.85,0.90,0.92),foam*0.55);
         float alpha=mix(0.62,0.93,smoothstep(0.0,0.5,shore));
-        gl_FragColor=vec4(col,clamp(alpha+fres*0.3,0.0,0.96));
+        col=mix(col,vec3(.74,.83,.9),uIce*.7);
+        gl_FragColor=vec4(col,clamp(alpha+fres*0.3+uIce*.3,0.0,0.96));
       }`
   });
 }
@@ -1465,7 +1470,7 @@ function build(){
   world.traverse(o=>{if(o.geometry)o.geometry.dispose();const u=o.material?.uniforms?.uShore;if(u){u.value.dispose();o.material.dispose()}});
   EX=+$('exag').value||1;
   scene.remove(world);world=new THREE.Group();scene.add(world);
-  for(const k of ['buildings','roads','lamps','trees','rails','lifts','water','wfs','street'])world.add(groups[k]=new THREE.Group());
+  for(const k of ['buildings','roads','lamps','trees','rails','lifts','water','wfs','street','pistes'])world.add(groups[k]=new THREE.Group());
 
   const {net,joints,nodes,tunnelZ,graded}=planRoads();
   roadNet={net,graded,idx:null};gps.framed=null; // a load moves the camera, so frame the car again
@@ -1653,6 +1658,7 @@ function build(){
   blocks(piers,'#8d8f94',(o,q)=>{o.rotation.set(0,q.rot,0);o.position.set(q.x,(q.y0+q.y1)/2,q.z);o.scale.set(q.w,q.y1-q.y0,1.6)});
   groups.roads.userData={br:nBr,tn:nTn,real:nReal,guess:nGuess};
   drawWater();
+  drawPistes();applyWinter();
   const posts=(list,h,r,color)=>{
     if(!list.length)return;
     const m=new THREE.InstancedMesh(new THREE.CylinderGeometry(r,r*1.3,1,6),new THREE.MeshLambertMaterial({color}),list.length), o=new THREE.Object3D();
@@ -1921,8 +1927,19 @@ function drawTrees(){
     o.position.set(t.x,y,t.z);o.scale.set(r,t.h,r);o.rotation.y=k*2.4;o.updateMatrix();o.rotation.y=0;crown.setMatrixAt(k,o.matrix);
     const v=(Math.sin(k*12.9898)*43758.5453)%1;tint.setHSL(.36+Math.abs(v)*.04,.38,.17+Math.abs(v)*.09);crown.setColorAt(k,tint);
   });
-  trunk.frustumCulled=crown.frustumCulled=false;
-  groups.trees.add(trunk,crown);groups.trees.userData.n=found.length;
+  // snow lying on the upper part of each tier of branches
+  const caps=[];
+  for(const [base,hgt,rad] of tiers){
+    const c=new THREE.ConeGeometry(rad*.74,hgt*.7,7,1,true).toNonIndexed();c.translate(0,base+hgt*.32+hgt*.35,0);caps.push(c.attributes.position.array);
+  }
+  const capGeo=new THREE.BufferGeometry(), capAll=new Float32Array(caps.reduce((n,q)=>n+q.length,0));
+  let ci=0;for(const q of caps){capAll.set(q,ci);ci+=q.length}
+  capGeo.setAttribute('position',new THREE.BufferAttribute(capAll,3));capGeo.computeVertexNormals();
+  const snow=new THREE.InstancedMesh(capGeo,new THREE.MeshLambertMaterial({color:'#f4f8ff',emissive:'#38404c',flatShading:true,side:THREE.DoubleSide}),found.length);
+  const m4=new THREE.Matrix4();for(let k=0;k<found.length;k++){crown.getMatrixAt(k,m4);snow.setMatrixAt(k,m4)}
+  snow.userData.winter=true;snow.visible=winter;
+  trunk.frustumCulled=crown.frustumCulled=snow.frustumCulled=false;
+  groups.trees.add(trunk,crown,snow);groups.trees.userData.n=found.length;
 }
 async function wfsXml(params){
   const base=$('wurl').value.trim();
@@ -2031,7 +2048,7 @@ async function loadArea(b){
     let got=cache.get(key), mapDone=null;
     const startTerrain=()=>{
       grid.visible=false;NX=b.nx;NY=b.ny;box=b;
-      terrainMat=new THREE.MeshLambertMaterial({color:'#8fa08a'});cutToOutline(terrainMat,b.poly);xray();
+      terrainMat=new THREE.MeshLambertMaterial({color:'#8fa08a'});terrainMat.userData.snow=true;cutToOutline(terrainMat,b.poly);xray();
       const d=Math.max(b.w,b.h);camera.position.set(0,d*.55,d*.7);
     };
     if(!got){
@@ -2107,7 +2124,7 @@ $('caps').onclick=async()=>{
   }catch(e){say('Couldn’t list layers: '+e.message)}
   idle();
 };
-function toggle(){document.querySelectorAll('[data-g]').forEach(c=>{if(groups[c.dataset.g])groups[c.dataset.g].visible=c.checked})}
+function toggle(){document.querySelectorAll('[data-g]').forEach(c=>{if(groups[c.dataset.g])groups[c.dataset.g].visible=c.checked&&(c.dataset.g!=='pistes'||winter)})}
 document.querySelectorAll('[data-g]').forEach(c=>c.onchange=toggle);
 $('layer').onchange=()=>drape();
 $('trees').onchange=$('step').onchange=$('exag').onchange=()=>{if(data)build()};
@@ -2281,6 +2298,7 @@ function drawSliceMap(){
   const g=cv.getContext('2d'), line=$('smode').value==='line';
   g.setLineDash([]);g.fillStyle='#2c3853';g.fillRect(0,0,cv.width,cv.height);
   if(sm.img){const ie=sm.ie,[x0,y0]=toPx(ie.cx-ie.span/2,ie.cy+ie.span/2),k=cv.width/sm.span;g.drawImage(sm.img,x0,y0,ie.span*k,ie.span*k)}
+  if(winter)winterSliceMap(g);
   const path=pts=>{g.beginPath();pts.forEach((q,i)=>g[i?'lineTo':'moveTo'](...toPx(q.e,q.n)))};
   const rect=b=>{ // an area's outline as east/north corners
     const l={e:-b.uy,n:b.ux}, hw=b.w/2, hh=b.h/2;
@@ -2325,7 +2343,7 @@ function fetchSliceMap(delay=300){
       try{const i=await getMap(base,layer,1024,'1.1.1',ext);if(run!==mapRun)return;if(!blank(i)){sm.img=i;sm.ie=view;break}}catch(e){}
     }
     if(run!==mapRun)return;
-    sm.loading=false;idle();drawSliceMap();
+    sm.loading=false;idle();drawSliceMap();slicePistes();
   },delay);
 }
 function openSlice(){
@@ -2773,21 +2791,92 @@ function carSeeThrough(on){
   if(on===!!gps.peek||(on&&$('xray').checked))return;
   gps.peek=on;$('xray').checked=on;xray();
 }
-// A new area around the car, when it leaves the model or gets close to the edge
+// ---- Following the car: the next area is fetched in the background along the road it is likely to take,
+// then swapped in between two frames with the view kept exactly as it was
+const ahead={next:null,busy:false,retry:0,at:0,swaps:0};
+const areaBox=(lat,lon,size)=>{const kx=111320*Math.cos(lat*Math.PI/180),ky=111320,w=size,h=size;
+  return{lat,lon,kx,ky,w,h,ux:1,uy:0,aw:w,ah:h,...gridFor(w,h),area:w*h,big:false,W:lon-w/2/kx,E:lon+w/2/kx,S:lat-h/2/ky,Nn:lat+h/2/ky}};
+// inside an area that is not loaded yet, at least m from its edge
+const areaHolds=(b,p,m)=>Math.abs((p.lon-b.lon)*b.kx)<b.w/2-m&&Math.abs((p.lat-b.lat)*b.ky)<b.h/2-m;
+const inner=(q,m)=>[[m,0],[-m,0],[0,m],[0,-m]].every(([x,z])=>inside({x:q.x+x,z:q.z+z}));
+// Walk along the roads from the car, going as straight on as possible, to find where it would leave the model
+function routeExit(q,dir,length){
+  let p=q,d=dir;
+  for(let run=0;run<=length;run+=25){
+    if(!inner(p,120))return{x:p.x,z:p.z,ux:d.x,uz:d.z,d:run};
+    const to={x:p.x+d.x*25,z:p.z+d.z*25};let best=null;
+    carRoads()(to,20,(ln,i,t,off)=>{
+      const a=ln.p[i-1],b=ln.p[i],len=Math.hypot(b.x-a.x,b.z-a.z)||1;let x=(b.x-a.x)/len,z=(b.z-a.z)/len,c=x*d.x+z*d.z;
+      if(c<0){x=-x;z=-z;c=-c}
+      if(c>.5&&(!best||off+(1-c)*40<best.score))best={score:off+(1-c)*40,x:a.x+(b.x-a.x)*t,z:a.z+(b.z-a.z)*t,ux:x,uz:z};
+      return null;
+    });
+    if(best&&(best.x-p.x)*d.x+(best.z-p.z)*d.z>10){p={x:best.x,z:best.z};d={x:best.ux,z:best.uz}}else p=to;
+  }
+  return null;
+}
+// everything an area needs, without touching what is on screen
+async function fetchArea(b){
+  const soft=p=>p.catch(()=>null), px=1.2e6;
+  const [o,dtm,dom,nv,map]=await Promise.all([osm(b),raster('dtm',b,px),soft(raster('dom',b,px)),soft(nvdb(b)),soft(mapImage(b,true))]);
+  const sea=o.some(e=>e.tags&&e.tags.natural==='coastline');
+  return{b,h:fromRaster(b,dtm,sea),o,dom,dtm,nv,sea,img:map&&map.img};
+}
+async function prefetch(b){
+  ahead.busy=true;
+  try{ahead.next=await fetchArea(b)}
+  catch(e){console.warn(e);ahead.retry=performance.now()+15000}
+  ahead.busy=false;
+}
+function swapArea(n){
+  // remember the view in map coordinates and metres above sea level
+  const keep=v=>({...toLL(v.x,v.z),h:v.y/EX+data.h.min});
+  const cam=keep(camera.position), tgt=keep(controls.target), carH=gps.y===null?null:gps.y/EX+data.h.min;
+  const cx=Math.cos(gps.angle), cz=-Math.sin(gps.angle), east=cx*box.ux+cz*box.uy, north=cx*box.uy-cz*box.ux;
+  world.traverse(o=>{if(o.isSprite)o.material.map?.dispose()});
+  if(terrainMat?.map)terrainMat.map.dispose();
+  drapeRun++;grid.visible=false;
+  NX=n.b.nx;NY=n.b.ny;box=n.b;
+  terrainMat=new THREE.MeshLambertMaterial({color:'#8fa08a'});terrainMat.userData.snow=true;cutToOutline(terrainMat,n.b.poly);
+  data={h:n.h,osm:n.o,warn:[],dom:n.dom,dtm:n.dtm,nvdb:n.nv,wfs:[],water:null,sea:n.sea};
+  EX=+$('exag').value||1;prepareWater();
+  if(n.img)paint(n.img,terrainMat);
+  xray();build();placeImports();
+  const put=(v,p)=>{const q=local(p.lat,p.lon);v.set(q.x,(p.h-data.h.min)*EX,q.z)};
+  put(camera.position,cam);put(controls.target,tgt);
+  gps.framed=box;gps.y=carH===null?null:(carH-data.h.min)*EX;
+  gps.angle=Math.atan2(-(east*box.uy-north*box.ux),east*box.ux+north*box.uy);
+  ahead.swaps++;
+}
+// Looks ahead a couple of times a second while the car is being followed
+function gpsAhead(){
+  if(!gps.follow||!gps.pos||$('load').disabled)return;
+  const q=local(gps.pos.lat,gps.pos.lon), out=!inner(q,5);
+  let dir=null;
+  if(gps.heading!==null){const e=Math.sin(gps.heading),n=Math.cos(gps.heading);dir={x:e*box.ux+n*box.uy,z:e*box.uy-n*box.ux}}
+  // look about 45 seconds ahead; a car that stands still needs nothing new
+  let exit=dir&&gps.speed>.8?routeExit(q,dir,Math.max(350,gps.speed*45)):null;
+  if(!exit&&out)exit={x:q.x,z:q.z,ux:dir?dir.x:0,uz:dir?dir.z:0,d:0};
+  const n=ahead.next;
+  if(exit&&!ahead.busy&&performance.now()>ahead.retry){
+    const at=k=>toLL(exit.x+exit.ux*k,exit.z+exit.uz*k);
+    if(!n||!areaHolds(n.b,at(0),40)||!areaHolds(n.b,at(200),40)){
+      // bigger areas at speed; most of it lies ahead, with some overlap behind
+      const size=Math.round(Math.max(1000,Math.min(1600,gps.speed*60))/100)*100, c=at(size/2-300);
+      prefetch(areaBox(c.lat,c.lon,size));
+    }
+  }
+  if(!n||!areaHolds(n.b,gps.pos,30))return;
+  // swap when the edge is close, or earlier at a stop, where a short pause isn't noticed
+  if(out||(exit&&(exit.d<Math.max(150,gps.speed*7)||(gps.speed<1.5&&exit.d<500)))){ahead.next=null;swapArea(n)}
+}
+// Far from the model (starting GPS somewhere else): an ordinary load, with the progress bar
 async function carArea(){
   const f=gps.fix;
-  if($('load').disabled||performance.now()-gps.loaded<15000)return;
-  if(box){
-    const q=local(f.lat,f.lon), out=!inside(q), near=gps.speed>2&&(Math.abs(q.x)>box.w/2-150||Math.abs(q.z)>box.h/2-150);
-    // near an edge only counts when the car is heading further out
-    let leaving=false;if(near&&gps.heading!==null){const a=moved(f,gps.heading,150),p=local(a.lat,a.lon);leaving=!inside(p)}
-    if(!out&&!leaving)return;
-  }
-  const size=Math.max(1000,+$('area').value||0);
-  const c=gps.heading!==null&&gps.speed>2?moved(f,gps.heading,size*.25):f;
-  const lat=c.lat,lon=c.lon,kx=111320*Math.cos(lat*Math.PI/180),ky=111320,w=size,h=size;
-  gps.loaded=performance.now();gps.y=null;
-  await loadArea({lat,lon,kx,ky,w,h,ux:1,uy:0,aw:w,ah:h,...gridFor(w,h),area:w*h,W:lon-w/2/kx,E:lon+w/2/kx,S:lat-h/2/ky,Nn:lat+h/2/ky});
+  if(!gps.follow||$('load').disabled||performance.now()-gps.loaded<15000)return;
+  if(box){const q=local(f.lat,f.lon);if(Math.abs(q.x)<box.w/2+300&&Math.abs(q.z)<box.h/2+300)return}
+  ahead.next=null;gps.loaded=performance.now();gps.y=null;
+  await loadArea(areaBox(f.lat,f.lon,1000));
   gps.loaded=performance.now();
 }
 function gpsFix(p){
@@ -2813,11 +2902,13 @@ function gpsFrame(t){
   if(coast){gps.pos=moved(gps.pos,gps.heading,gps.speed*dt);gpsSay('No GPS in the tunnel. Estimating the position.')}
   else{const k=1-Math.exp(-dt/.45);gps.pos={lat:gps.pos.lat+(gps.fix.lat-gps.pos.lat)*k,lon:gps.pos.lon+(gps.fix.lon-gps.pos.lon)*k}}
   let q=local(gps.pos.lat,gps.pos.lon);
-  if(!inside(q)){car.visible=false;return}
+  if(t-ahead.at>500){ahead.at=t;gpsAhead();q=local(gps.pos.lat,gps.pos.lon)}
+  // past the edge the car is still shown while the next area is on its way
+  if(!inside(q)&&!gps.follow){car.visible=false;return}
   let dir=null;
   if(gps.heading!==null){const e=Math.sin(gps.heading),n=Math.cos(gps.heading);dir={x:e*box.ux+n*box.uy,z:e*box.uy-n*box.ux}}
   const on=carSnap(q,dir,Math.max(10,Math.min(30,gps.fix.acc)));
-  let y=ground(q.x,q.z)+.3;
+  let y=inside(q)?ground(q.x,q.z)+.3:gps.y!==null?gps.y:car.position.y;
   gps.tunnel=!!(on&&on.tunnel);
   if(on){
     q={x:on.x,z:on.z};y=on.y+.15;
@@ -2847,6 +2938,7 @@ function gpsFrame(t){
 }
 function gpsStop(msg){
   if(gps.id!==null)navigator.geolocation.clearWatch(gps.id);
+  ahead.next=null;
   gps.id=null;gps.fix=gps.pos=gps.heading=gps.y=gps.framed=null;gps.speed=0;gps.tunnel=false;
   if(gps.car)gps.car.visible=false;
   carSeeThrough(false);
@@ -2865,6 +2957,99 @@ $('gpsbtn').onclick=()=>{
   navigator.wakeLock?.request('screen').then(l=>{gps.lock=l}).catch(()=>{});
 };
 $('gpsfollow').onclick=()=>{gps.follow=!gps.follow;gps.framed=null;$('gpsfollow').textContent=gps.follow?'Following car':'Follow car'};
+
+// ---- Winter and cross-country tracks (OpenStreetMap piste:type=nordic and ski routes)
+let winter=false;try{winter=localStorage.getItem('winter')==='1'}catch(e){}
+const isNordic=t=>/nordic/.test(t['piste:type']||'')||t.route==='ski';
+// every stretch of track once, whether it is mapped as a way or as part of a route
+function pisteLines(els){
+  const out=new Map();
+  for(const e of els){
+    const t=e.tags||{};if(!isNordic(t))continue;
+    if(e.type==='way'&&e.geometry)out.set(e.id,{g:e.geometry.filter(Boolean),t});
+    else if(e.members)for(const m of e.members)if(m.type==='way'&&m.geometry&&!out.has(m.ref))out.set(m.ref,{g:m.geometry.filter(Boolean),t});
+  }
+  return[...out.values()].filter(l=>l.g.length>1);
+}
+function drawPistes(){
+  const bed=[], groove=[], mid=[], put=(out,a,b,c,d)=>out.push(...a,...b,...c,...b,...d,...c);
+  let n=0;
+  for(const l of pisteLines(data.osm)){
+    const p=l.g.map(q=>local(q.lat,q.lon)), L=p.reduce((s,q,i)=>i?s+Math.hypot(q.x-p[i-1].x,q.z-p[i-1].z):0,0);
+    // a track on a bridge or through an underpass runs straight from end to end
+    const span=(l.t.bridge&&l.t.bridge!=='no')||(l.t.tunnel&&l.t.tunnel!=='no'), y0=ground(p[0].x,p[0].z), y1=ground(p[p.length-1].x,p[p.length-1].z);
+    let d=0,prev=null,used=false;
+    for(let s=1;s<p.length;s++){
+      const a=p[s-1],b=p[s],len=Math.hypot(b.x-a.x,b.z-a.z);if(!len)continue;
+      const ox=-(b.z-a.z)/len,oz=(b.x-a.x)/len,m=Math.ceil(len/3);
+      for(let k=0;k<=m;k++){
+        const x=a.x+(b.x-a.x)*k/m,z=a.z+(b.z-a.z)*k/m;
+        if(!inside({x,z})){prev=null;continue}
+        const flat=span?y0+(y1-y0)*(d+len*k/m)/(L||1):null;
+        const at=(off,lift)=>{const px=x+ox*off,pz=z+oz*off;return[px,(flat===null?ground(px,pz):flat)+lift,pz]};
+        const now={bed:[at(-1.7,.3),at(1.7,.3)],g:[-.65,.65].map(o=>[at(o-.22,.38),at(o+.22,.38)]),mid:at(0,.6)};
+        if(prev){put(bed,prev.bed[0],prev.bed[1],now.bed[0],now.bed[1]);for(let i=0;i<2;i++)put(groove,prev.g[i][0],prev.g[i][1],now.g[i][0],now.g[i][1]);mid.push(...prev.mid,...now.mid);used=true}
+        prev=now;
+      }
+      d+=len;
+    }
+    if(used)n++;
+  }
+  const add=(v,color,Kind)=>{
+    if(!v.length)return;
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));
+    groups.pistes.add(new Kind(g,new (Kind===THREE.Mesh?THREE.MeshBasicMaterial:THREE.LineBasicMaterial)({color,side:THREE.DoubleSide})));
+  };
+  add(bed,'#c7dbf2',THREE.Mesh);add(groove,'#2668ad',THREE.Mesh);add(mid,'#1f5fbf',THREE.LineSegments); // the line stays visible from far away
+  groups.pistes.userData.n=n;
+}
+let winterSky=null;
+const summerSky=scene.background;
+function applyWinter(){
+  snowU.value=iceU.value=winter?1:0;
+  if(winter&&!winterSky){
+    const c=document.createElement('canvas');c.width=2;c.height=256;
+    const g=c.getContext('2d'),f=g.createLinearGradient(0,0,0,256);f.addColorStop(0,'#3f5a80');f.addColorStop(.55,'#8fa9c6');f.addColorStop(1,'#dbe6f0');
+    g.fillStyle=f;g.fillRect(0,0,2,256);winterSky=new THREE.CanvasTexture(c);
+  }
+  scene.background=winter?winterSky:summerSky;
+  groups.trees?.traverse(o=>{if(o.userData.winter)o.visible=winter});
+  toggle();
+  $('winterbtn').textContent=winter?'☀ Summer':'❄ Winter';$('winterbtn').setAttribute('aria-pressed',winter);
+}
+// The 2D map: washed white, with the tracks drawn over it
+let slicePiste=[], sliceRun=0;
+function winterSliceMap(g){
+  g.fillStyle='rgba(238,244,252,.55)';g.fillRect(0,0,cv.width,cv.height);
+  const lines=slicePiste.length?slicePiste:pisteLines(data.osm);
+  g.lineJoin=g.lineCap='round';
+  for(const [width,color] of [[7,'#fff'],[3.5,'#1f5fbf']]){
+    g.lineWidth=width;g.strokeStyle=color;g.beginPath();
+    for(const l of lines)l.g.forEach((q,i)=>g[i?'lineTo':'moveTo'](...toPx((q.lon-box.lon)*box.kx,(q.lat-box.lat)*box.ky)));
+    g.stroke();
+  }
+}
+// tracks for the whole of the 2D view, which is wider than the loaded area
+async function slicePistes(){
+  if(!winter||sm.span>25000)return;
+  const run=++sliceRun, lat=box.lat+sm.cy/box.ky, lon=box.lon+sm.cx/box.kx, hs=sm.span/2;
+  const bb=[lat-hs/box.ky,lon-hs/box.kx,lat+hs/box.ky,lon+hs/box.kx].map(v=>v.toFixed(3)).join(), key='piste1:'+bb;
+  let els=await idb.get(key);
+  if(!els)for(const host of ['https://overpass-api.de','https://overpass.private.coffee']){
+    try{
+      els=(await json(host+'/api/interpreter',{method:'POST',body:new URLSearchParams({data:`[out:json][timeout:30];(way["piste:type"~"nordic"](${bb});relation["piste:type"~"nordic"](${bb});relation[route=ski](${bb}););out geom;`}),signal:AbortSignal.timeout(30000)})).elements;
+      idb.put(key,els);break;
+    }catch(e){}
+  }
+  if(run!==sliceRun||!els)return;
+  slicePiste=pisteLines(els);drawSliceMap();
+}
+$('winterbtn').onclick=()=>{
+  winter=!winter;try{localStorage.setItem('winter',winter?'1':'0')}catch(e){}
+  applyWinter();
+  if(!$('mapmodal').hidden){drawSliceMap();slicePistes()}
+  if(winter&&data?.osm?.length&&!groups.pistes?.userData.n&&gps.id===null){gpsSay('No cross-country tracks are mapped in this area.');setTimeout(()=>{if(gps.id===null)gpsSay('')},5000)}
+};
 
 $('load').click();
 </script>
