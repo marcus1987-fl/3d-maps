@@ -50,7 +50,11 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 #bubble button{position:absolute;right:4px;top:4px;width:26px;margin:0;padding:0;border:0;background:none;color:inherit}
 #gps{position:fixed;top:10px;right:10px;z-index:4;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 #gps button{width:auto;margin:0;padding:10px 14px;background:var(--night);box-shadow:0 2px 8px #0006}
-#gpsmsg{max-width:240px;background:var(--snow);color:var(--night);padding:8px 10px;border-radius:10px;font-size:13px;white-space:pre-line}
+#gpsmsg,.gpsnote{max-width:240px;background:var(--snow);color:var(--night);padding:8px 10px;border-radius:10px;font-size:13px;white-space:pre-line}
+#destbox{width:min(290px,calc(100vw - 20px));background:var(--night);color:var(--snow);padding:10px;border-radius:12px;box-shadow:0 4px 14px #0008}
+#destbox input,#destbox select{width:100%;box-sizing:border-box;margin:0 0 6px}
+#gps #desthits button{display:block;width:100%;text-align:left;margin:0 0 4px;box-shadow:none}
+#gps #destclear{width:100%}
 </style>
 </head>
 <body>
@@ -96,7 +100,10 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <p id="imphint"></p>
 <div class="row"><button id="impcancel">Cancel</button><button id="impfit" hidden>Load area here</button><button id="impgo" style="background:var(--lamp);color:#1b1405;font-weight:700;border:0">Import</button></div>
 </div></div>
-<div id="gps"><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button><div id="gpsmsg" role="status" hidden></div></div>
+<div id="gps"><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button><button id="destbtn">🏁 Destination</button>
+<div id="destbox" hidden><input id="dest" type="search" placeholder="Address or street" autocomplete="off" aria-label="Destination address"><div id="desthits"></div>
+<select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
+<div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
 <details open><summary><span style="font-size:20px">Street in 3D</span></summary>
 <progress id="bar" max="1" hidden></progress>
@@ -172,7 +179,7 @@ scene.add(new THREE.HemisphereLight('#cfdcff','#4a4038',0.8));
 const sun=new THREE.DirectionalLight('#ffe2bd',0.6);sun.position.set(-300,250,200);scene.add(sun);
 function resize(){renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()}
 addEventListener('resize',resize);resize();
-renderer.setAnimationLoop(t=>{clockU.value=(t/1000)%3600;gpsFrame(t);controls.update();renderer.render(scene,camera);placeBubble()});
+renderer.setAnimationLoop(t=>{clockU.value=(t/1000)%3600;gpsFrame(t);farSync(t);controls.update();renderer.render(scene,camera);placeBubble()});
 
 const grid=new THREE.GridHelper(800,20,'#46557a','#2c3853');scene.add(grid);
 let world=new THREE.Group(), terrainMat, terrainMesh, solidMesh, box, data;
@@ -2751,10 +2758,40 @@ const metres=(a,b)=>Math.hypot((b.lon-a.lon)*111320*Math.cos(a.lat*Math.PI/180),
 const moved=(p,h,m)=>({lat:p.lat+Math.cos(h)*m/111320,lon:p.lon+Math.sin(h)*m/(111320*Math.cos(p.lat*Math.PI/180))});
 function carModel(){
   const g=new THREE.Group(), body=new THREE.Group();
-  const box_=(w,h,d,c,x,y,z,basic)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new (basic?THREE.MeshBasicMaterial:THREE.MeshLambertMaterial)({color:c}));m.position.set(x,y,z);body.add(m)};
-  box_(4.4,.8,1.9,'#e5383b',0,.75,0);box_(2.3,.7,1.75,'#a4161a',-.35,1.5,0);box_(2.32,.45,1.77,'#1d2a44',-.35,1.55,0);
-  for(const x of [-1.4,1.4])for(const z of [-.95,.95])box_(.8,.8,.3,'#111',x,.4,z);
-  for(const z of [-.6,.6]){box_(.1,.2,.4,'#fff3b0',2.22,.85,z,true);box_(.1,.2,.4,'#ff2a2a',-2.22,.85,z,true)}
+  const paint_='#474b52', black='#15171a', glass='#1c2733', silver='#b9bec5';
+  const add=(geo,c,x=0,y=0,z=0,basic)=>{const m=new THREE.Mesh(geo,basic?new THREE.MeshBasicMaterial({color:c}):new THREE.MeshPhongMaterial({color:c,shininess:60,specular:'#555a63'}));m.position.set(x,y,z);body.add(m);return m};
+  const cube=(w,h,d,c,x,y,z,basic)=>add(new THREE.BoxGeometry(w,h,d),c,x,y,z,basic);
+  // a side view, given thickness across the car
+  const side=(pts,width,c,bevel=.07)=>{
+    const sh=new THREE.Shape();pts.forEach(([x,y],i)=>sh[i?'lineTo':'moveTo'](x,y));
+    const geo=new THREE.ExtrudeGeometry(sh,{depth:width-2*bevel,bevelEnabled:true,bevelThickness:bevel,bevelSize:bevel,bevelOffset:-bevel,bevelSegments:2});
+    geo.translate(0,0,-(width-2*bevel)/2);return add(geo,c);
+  };
+  side([[-2.17,.5],[2.12,.5],[2.19,.68],[2.12,.88],[1.95,.98],[.95,1.12],[-2.05,1.14],[-2.18,.98]],1.8,paint_,.1);
+  side([[-2.16,.3],[2.1,.3],[2.17,.55],[-2.2,.55]],1.76,black);                                             // lower cladding
+  side([[-2.02,1.08],[1.02,1.08],[.28,1.5],[-.25,1.55],[-1.5,1.5]],1.6,glass,.05);                          // windows
+  side([[-1.72,1.47],[.22,1.47],[-.05,1.55],[-.5,1.58],[-1.5,1.54]],1.58,paint_,.04);                       // roof
+  for(const z of [-.79,.79]){
+    side([[-2.04,1.1],[-1.55,1.1],[-1.3,1.5],[-1.6,1.5]],.05,paint_,.01).position.z=z;                      // rear pillar
+    cube(.09,.43,.04,black,-.38,1.3,z);
+    const a_=cube(.9,.05,.05,paint_,.64,1.3,z);a_.rotation.z=-.52;                                          // windscreen pillar
+    cube(1.55,.045,.05,silver,-.6,1.61,z*.82);                                                              // roof rail
+    cube(.22,.11,.16,paint_,.86,1.14,z*1.22);                                                               // mirror
+  }
+  cube(.34,.06,1.44,black,-1.72,1.5,0);                                                                     // rear spoiler
+  for(const x of [-1.38,1.33])for(const z of [-.8,.8]){
+    const tyre=add(new THREE.CylinderGeometry(.34,.34,.25,18),'#0e0f11',x,.34,z);tyre.rotation.x=Math.PI/2;
+    const rim=add(new THREE.CylinderGeometry(.23,.23,.27,10),silver,x,.34,z);rim.rotation.x=Math.PI/2;
+    const hub=add(new THREE.CylinderGeometry(.08,.08,.29,8),black,x,.34,z);hub.rotation.x=Math.PI/2;
+    add(new THREE.TorusGeometry(.4,.065,6,14,Math.PI),black,x,.35,z*1.13);                                  // wheel arch
+  }
+  cube(.05,.15,.82,'#2c2f34',2.17,.77,0);                                                                   // closed nose panel of an EV
+  cube(.06,.2,1.1,black,2.15,.47,0);cube(.08,.07,.8,silver,2.15,.33,0);cube(.08,.08,.9,silver,-2.19,.37,0);
+  for(const z of [-.64,.64]){
+    cube(.1,.11,.42,'#e8f4ff',2.11,.87,z,true);
+    cube(.07,.14,.36,'#e01b24',-2.19,1.0,z,true);
+  }
+  cube(.03,.13,.52,'#e9ecf0',-2.21,.78,0,true);                                                             // number plate
   body.scale.setScalar(1.4);g.add(body);
   // an arrow above the car that shows through hills and houses
   const pin=new THREE.Mesh(new THREE.ConeGeometry(1.6,3.2,4),new THREE.MeshBasicMaterial({color:'#ffb547',depthTest:false,transparent:true}));
@@ -2855,7 +2892,8 @@ function gpsAhead(){
   let dir=null;
   if(gps.heading!==null){const e=Math.sin(gps.heading),n=Math.cos(gps.heading);dir={x:e*box.ux+n*box.uy,z:e*box.uy-n*box.ux}}
   // look about 45 seconds ahead; a car that stands still needs nothing new
-  let exit=dir&&gps.speed>.8?routeExit(q,dir,Math.max(350,gps.speed*45)):null;
+  const look=Math.max(350,gps.speed*45), near=route?routeNear(gps.pos):null, onRoute=near&&near.dist<60;
+  let exit=!(dir&&gps.speed>.8)?null:onRoute?planExit(near.i,look):routeExit(q,dir,look);
   if(!exit&&out)exit={x:q.x,z:q.z,ux:dir?dir.x:0,uz:dir?dir.z:0,d:0};
   const n=ahead.next;
   if(exit&&!ahead.busy&&performance.now()>ahead.retry){
@@ -2889,6 +2927,7 @@ function gpsFix(p){
   if(Number.isFinite(c.heading)&&gps.speed>1)gps.heading=c.heading*Math.PI/180;
   else if(prev&&d>Math.max(4,f.acc*.3))gps.heading=Math.atan2((f.lon-prev.lon)*Math.cos(f.lat*Math.PI/180),f.lat-prev.lat);
   gps.fix=f;gps.at=now;
+  routeFix(f);
   if(!gps.pos||metres(gps.pos,f)>250){gps.pos={lat:f.lat,lon:f.lon};gps.y=null}
   gpsSay(Math.round(gps.speed*3.6)+' km/h · ±'+Math.round(f.acc)+' m');
   carArea();
@@ -2908,7 +2947,8 @@ function gpsFrame(t){
   let dir=null;
   if(gps.heading!==null){const e=Math.sin(gps.heading),n=Math.cos(gps.heading);dir={x:e*box.ux+n*box.uy,z:e*box.uy-n*box.ux}}
   const on=carSnap(q,dir,Math.max(10,Math.min(30,gps.fix.acc)));
-  let y=inside(q)?ground(q.x,q.z)+.3:gps.y!==null?gps.y:car.position.y;
+  const low=inside(q)?null:farHeight(gps.pos.lat,gps.pos.lon);
+  let y=inside(q)?ground(q.x,q.z)+.3:low!==null?(low-data.h.min)*EX+.3:gps.y!==null?gps.y:car.position.y;
   gps.tunnel=!!(on&&on.tunnel);
   if(on){
     q={x:on.x,z:on.z};y=on.y+.15;
@@ -3049,6 +3089,383 @@ $('winterbtn').onclick=()=>{
   applyWinter();
   if(!$('mapmodal').hidden){drawSliceMap();slicePistes()}
   if(winter&&data?.osm?.length&&!groups.pistes?.userData.n&&gps.id===null){gpsSay('No cross-country tracks are mapped in this area.');setTimeout(()=>{if(gps.id===null)gpsSay('')},5000)}
+};
+
+// ---- Destination: the route there, and the whole corridor along it in low detail
+let route=null, wanted=null, routeRun=0;
+const far={group:new THREE.Group(),tiles:[],grid:new Map(),key:'',line:null,flag:null,dirty:false,at:0,hole:{value:new THREE.Vector2()}};
+scene.add(far.group);
+const destSay=t=>{$('destinfo').textContent=t;$('destinfo').hidden=!t};
+function decode6(str){ // Valhalla's encoded line, six decimals
+  const out=[];let i=0,lat=0,lon=0;
+  const next=()=>{let r=0,sh=0,c;do{c=str.charCodeAt(i++)-63;r|=(c&31)<<sh;sh+=5}while(c>=32);return r&1?~(r>>1):r>>1};
+  while(i<str.length){lat+=next();lon+=next();out.push({lat:lat/1e6,lon:lon/1e6})}
+  return out;
+}
+async function findRoute(a,b,mode){
+  const opt={signal:AbortSignal.timeout(30000)};
+  try{
+    const q={locations:[{lat:a.lat,lon:a.lon},{lat:b.lat,lon:b.lon}],costing:'auto',costing_options:{auto:{shortest:mode==='shortest'}}};
+    const d=await json('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(q)),opt);
+    return{line:d.trip.legs.flatMap(l=>decode6(l.shape)),km:d.trip.summary.length,min:d.trip.summary.time/60,mode};
+  }catch(e){
+    // a second service, which only knows the quickest way
+    const d=await json(`https://router.project-osrm.org/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson`,{signal:AbortSignal.timeout(30000)});
+    const r=d.routes[0];return{line:r.geometry.coordinates.map(([lon,lat])=>({lat,lon})),km:r.distance/1000,min:r.duration/60,mode:'fastest'};
+  }
+}
+function densify(line){
+  const pts=[{...line[0],s:0}];
+  for(let i=1;i<line.length;i++){
+    const a=line[i-1],b=line[i],d=metres(a,b),n=Math.max(1,Math.ceil(d/25));
+    for(let k=1;k<=n;k++)pts.push({lat:a.lat+(b.lat-a.lat)*k/n,lon:a.lon+(b.lon-a.lon)*k/n,s:pts[pts.length-1].s+d/n});
+  }
+  return pts;
+}
+// where on the route the car is; looks near the last place first
+function routeNear(p){
+  let best={i:route.i,dist:1e9};
+  const scan=(a,b)=>{for(let i=Math.max(0,a);i<Math.min(route.pts.length,b);i++){const d=metres(p,route.pts[i]);if(d<best.dist)best={i,dist:d}}};
+  scan(route.i-10,route.i+80);if(best.dist>60)scan(0,route.pts.length);
+  if(best.dist<60)route.i=best.i;
+  return best;
+}
+// where the route leaves the model, if it does so within the distance looked ahead
+function planExit(i,length){
+  const P=route.pts;
+  for(let k=i;k<P.length&&P[k].s-P[i].s<=length;k++){
+    const q=local(P[k].lat,P[k].lon);
+    if(!inner(q,120)){
+      const n=local(P[Math.min(P.length-1,k+6)].lat,P[Math.min(P.length-1,k+6)].lon), l=Math.hypot(n.x-q.x,n.z-q.z)||1;
+      return{x:q.x,z:q.z,ux:(n.x-q.x)/l,uz:(n.z-q.z)/l,d:P[k].s-P[i].s};
+    }
+  }
+  return null;
+}
+async function startRoute(from,to){
+  const run=++routeRun;destSay('Finding the route…');
+  let r;
+  try{r=await findRoute(from,to,$('destmode').value)}
+  catch(e){if(run===routeRun)destSay('Couldn’t find a route ('+e.message+').');return}
+  if(run!==routeRun)return;
+  if(r.km>500){destSay('That is '+Math.round(r.km)+' km. Choose a destination within 500 km.');return}
+  dropTiles();
+  route={...r,to,pts:densify(r.line),i:0,off:0,routed:performance.now(),text:''};
+  route.text=(r.km<10?r.km.toFixed(1):Math.round(r.km))+' km · about '+Math.max(1,Math.round(r.min))+' min'+(r.mode!==$('destmode').value?' (quickest)':'');
+  far.dirty=true;$('destclear').hidden=false;
+  preload(run);
+}
+// The corridor: the road and 25 m of terrain on each side, extruded down like the detailed block
+const OFFS=[-25,-16,-9,-4.5,0,4.5,9,16,25], CELL=p=>Math.round(p.lat*2000)+','+Math.round(p.lon*1000);
+function dropTiles(){
+  for(const t of far.tiles){far.group.remove(t.group);t.group.traverse(o=>{if(o.geometry)o.geometry.dispose();if(o.material){o.material.map?.dispose();o.material.dispose()}})}
+  far.tiles=[];far.grid=new Map();
+}
+function clearRoute(msg){
+  routeRun++;route=null;wanted=null;dropTiles();far.dirty=true;$('destclear').hidden=true;destSay(msg||'');
+}
+// the route in even 10 m steps, with its direction
+function samples(pts){
+  const out=[];let k=1;
+  for(let s=0;s<=pts[pts.length-1].s;s+=10){
+    while(k<pts.length-1&&pts[k].s<s)k++;
+    const a=pts[k-1],b=pts[k],t=b.s>a.s?Math.min(1,Math.max(0,(s-a.s)/(b.s-a.s))):0;
+    out.push({lat:a.lat+(b.lat-a.lat)*t,lon:a.lon+(b.lon-a.lon)*t,s});
+  }
+  out.forEach((p,i)=>{
+    const a=out[Math.max(0,i-1)],b=out[Math.min(out.length-1,i+1)],kx=111320*Math.cos(p.lat*Math.PI/180);
+    const e=(b.lon-a.lon)*kx,n=(b.lat-a.lat)*111320,l=Math.hypot(e,n)||1;p.e=e/l;p.n=n/l;p.kx=kx;
+  });
+  return out;
+}
+const shift=(p,off)=>({lat:p.lat-p.e*off/111320,lon:p.lon+p.n*off/p.kx}); // off metres to the right
+async function corridorRoads(S){
+  const line=S.filter((_,i)=>i%8===0||i===S.length-1).map(p=>p.lat.toFixed(5)+','+p.lon.toFixed(5)).join();
+  const key='corr1:'+line.length+':'+line.slice(0,60)+line.slice(-60), hit=await idb.get(key);if(hit)return hit;
+  for(const host of ['https://overpass-api.de','https://overpass.private.coffee']){
+    try{
+      const d=await json(host+'/api/interpreter',{method:'POST',body:new URLSearchParams({data:`[out:json][timeout:40];way[highway](around:35,${line});out geom;`}),signal:AbortSignal.timeout(40000)});
+      idb.put(key,d.elements);return d.elements;
+    }catch(e){}
+  }
+  return null;
+}
+// terrain and map picture around one stretch of road
+async function chunkData(S,res){
+  const lat=S.map(p=>p.lat),lon=S.map(p=>p.lon), my=35/111320, mx=35/S[0].kx;
+  const b={W:Math.min(...lon)-mx,E:Math.max(...lon)+mx,S:Math.min(...lat)-my,Nn:Math.max(...lat)+my};
+  b.aw=(b.E-b.W)*S[0].kx;b.ah=(b.Nn-b.S)*111320;
+  const [dtm,img]=await Promise.all([raster('dtm',b,Math.min(9e4,b.aw*b.ah/(res*res))),getMap('https://wms.geonorge.no/skwms1/wms.topo','topo',Math.max(64,Math.round(384*Math.min(1,b.aw/b.ah))),'1.1.1',b,true).catch(()=>null)]);
+  const height=p=>{
+    const fx=Math.max(0,Math.min(dtm.w-1.001,(p.lon-b.W)/(b.E-b.W)*(dtm.w-1))), fz=Math.max(0,Math.min(dtm.h-1.001,(b.Nn-p.lat)/(b.Nn-b.S)*(dtm.h-1))), i=fx|0,j=fz|0,a=fx-i,c=fz-j;
+    const v=(x,y)=>{const h=dtm.v[y*dtm.w+x];return h>-100&&h<3000?h:0};
+    return(v(i,j)*(1-a)+v(i+1,j)*a)*(1-c)+(v(i,j+1)*(1-a)+v(i+1,j+1)*a)*c;
+  };
+  return{b,img,height};
+}
+// which samples run on a bridge or in a tunnel
+function markStructures(S,ways){
+  const segs=new Map(), key=(lat,lon)=>Math.round(lat*1000)+','+Math.round(lon*500);
+  for(const w of ways){
+    const t=w.tags||{}, kind=t.bridge&&t.bridge!=='no'?'bridge':t.tunnel&&t.tunnel!=='no'?'tunnel':null;if(!kind||!w.geometry)continue;
+    for(let i=1;i<w.geometry.length;i++){
+      const a=w.geometry[i-1],b=w.geometry[i],n=Math.max(1,Math.ceil(metres(a,b)/8));
+      for(let k=0;k<=n;k++){const lat=a.lat+(b.lat-a.lat)*k/n,lon=a.lon+(b.lon-a.lon)*k/n,c=key(lat,lon);if(!segs.has(c))segs.set(c,[]);segs.get(c).push({lat,lon,a,b,kind})}
+    }
+  }
+  for(const p of S){
+    p.kind=null;
+    for(let i=-1;i<=1&&!p.kind;i++)for(let j=-1;j<=1&&!p.kind;j++)for(const q of segs.get(Math.round(p.lat*1000+i)+','+Math.round(p.lon*500+j))||[]){
+      if(metres(p,q)>7)continue;
+      const e=(q.b.lon-q.a.lon)*p.kx,n=(q.b.lat-q.a.lat)*111320,l=Math.hypot(e,n)||1;
+      if(Math.abs((e*p.e+n*p.n)/l)>.8){p.kind=q.kind;break}
+    }
+  }
+}
+// road heights: smoothed terrain, and straight from end to end over bridges and through tunnels
+function roadProfile(S){
+  const raw=S.map(p=>p.raw);
+  S.forEach((p,i)=>{let sum=0,n=0;for(let k=Math.max(0,i-3);k<=Math.min(S.length-1,i+3);k++)if(!S[k].kind){sum+=raw[k];n++}p.h=n?sum/n:raw[i]});
+  for(let i=0;i<S.length;i++){
+    if(!S[i].kind)continue;
+    let j=i;while(j<S.length&&S[j].kind)j++;
+    const a=i?S[i-1].h:null,b=j<S.length?S[j].h:null, h0=a??b??raw[i], h1=b??a??raw[j-1];
+    for(let k=i;k<j;k++)S[k].h=h0+(h1-h0)*(k-i+1)/(j-i+1);
+    i=j;
+  }
+}
+function buildChunk(S,d,ways){
+  const sec=S.map((p,i)=>{
+    // don't let the inner side of a sharp bend fold over itself
+    const a=S[Math.max(0,i-3)],b=S[Math.min(S.length-1,i+3)], turn=Math.atan2(a.e*b.n-a.n*b.e,a.e*b.e+a.n*b.n), R=Math.abs(turn)>.05?60/Math.abs(turn):1e9;
+    return OFFS.map(off=>{
+      const inner_=turn*off<0, o=inner_?Math.sign(off)*Math.min(Math.abs(off),R*.8):off, q=shift(p,o);
+      let h=d.height(q);
+      if(!p.kind){const k=Math.abs(off)<=5?1:Math.abs(off)<=9?.5:0;h+=(p.h-h)*k}
+      return{lat:q.lat,lon:q.lon,h,u:(q.lon-d.b.W)/(d.b.E-d.b.W),v:(q.lat-d.b.S)/(d.b.Nn-d.b.S)};
+    });
+  });
+  // other roads, where they are inside the corridor
+  const near=(q)=>{let best=1e9,k=0;for(let i=0;i<S.length;i++){const dx=(q.lon-S[i].lon)*S[i].kx,dz=(q.lat-S[i].lat)*111320,v=dx*dx+dz*dz;if(v<best){best=v;k=i}}return{i:k,dist:Math.sqrt(best)}};
+  // the height of the corridor surface as it is drawn, so side roads lie on top of it
+  const onGround=(q,i)=>{
+    const across=k=>{
+      const p=S[k], off=(q.lon-p.lon)*p.kx*p.n-(q.lat-p.lat)*111320*p.e;
+      let j=1;while(j<OFFS.length-1&&OFFS[j]<off)j++;
+      const t=Math.max(0,Math.min(1,(off-OFFS[j-1])/(OFFS[j]-OFFS[j-1])));
+      return sec[k][j-1].h+(sec[k][j].h-sec[k][j-1].h)*t;
+    };
+    const p=S[i], along=(q.lon-p.lon)*p.kx*p.e+(q.lat-p.lat)*111320*p.n, k=Math.max(0,Math.min(S.length-1,i+(along<0?-1:1)));
+    return across(i)+(across(k)-across(i))*Math.min(1,Math.abs(along)/10);
+  };
+  const others=[];
+  const W=d.b.W,E=d.b.E,So=d.b.S,N=d.b.Nn;
+  for(const w of ways){
+    const t=w.tags||{}, g=w.geometry;if(!g||(t.tunnel&&t.tunnel!=='no')||!g.some(q=>q.lat>So&&q.lat<N&&q.lon>W&&q.lon<E)&&g.length<3)continue;
+    const bridge=t.bridge&&t.bridge!=='no', half=/foot|path|steps|cycle|pedestrian|track/.test(t.highway)?1.2:2.6;
+    let run=[];
+    const flush=()=>{if(run.length>1)others.push({p:run,half});run=[]};
+    for(let i=1;i<g.length;i++){
+      const a=g[i-1],b=g[i],n=Math.max(1,Math.ceil(metres(a,b)/3));
+      for(let k=0;k<=n;k++){
+        const q={lat:a.lat+(b.lat-a.lat)*k/n,lon:a.lon+(b.lon-a.lon)*k/n};
+        if(q.lat<So||q.lat>N||q.lon<W||q.lon>E){flush();continue}
+        const m=near(q), p=S[m.i];
+        // outside the strip, or the route's own road
+        if(m.dist>23||(m.dist<4&&Math.abs(((b.lon-a.lon)*p.kx*p.e+(b.lat-a.lat)*111320*p.n)/(metres(a,b)||1))>.8)){flush();continue}
+        const h=onGround(q,m.i);
+        run.push({...q,h:bridge&&!p.kind?p.h+5.5:h});
+      }
+    }
+    flush();
+  }
+  const group=new THREE.Group(), t={S,sec,others,img:d.img,group,mat:null};
+  if(d.img){const c=document.createElement('canvas');c.width=d.img.width;c.height=d.img.height;c.getContext('2d').drawImage(d.img,0,0);t.tex=new THREE.CanvasTexture(c)}
+  for(const p of S){const k=CELL(p);if(!far.grid.has(k))far.grid.set(k,[]);far.grid.get(k).push(p)}
+  far.tiles.push(t);far.group.add(group);
+  if(box&&data)placeTile(t);far.dirty=true;
+}
+// every corridor material is cut away where the detailed model is
+function holed(mat,snow){
+  mat.onBeforeCompile=sh=>{
+    sh.uniforms.uHole=far.hole;sh.uniforms.uSnow=snow?snowU:{value:0};
+    sh.vertexShader='varying vec2 vFar;\n'+sh.vertexShader.replace('#include <begin_vertex>','vFar=position.xz;\n#include <begin_vertex>');
+    sh.fragmentShader='uniform vec2 uHole;uniform float uSnow;varying vec2 vFar;\n'+sh.fragmentShader
+      .replace('#include <clipping_planes_fragment>','if(abs(vFar.x)<uHole.x&&abs(vFar.y)<uHole.y)discard;\n#include <clipping_planes_fragment>')
+      .replace('#include <map_fragment>','#include <map_fragment>\ndiffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.95,.98),uSnow*.82);');
+  };
+  return mat;
+}
+function placeTile(t){
+  const {S,sec,others,group}=t;
+  group.children.slice().forEach(o=>{group.remove(o);o.geometry.dispose();o.material.dispose()});
+  const at=(p,lift=0)=>{const q=local(p.lat,p.lon);return[q.x,(p.h-data.h.min)*EX+lift,q.z]};
+  const geo=(v,uv,idx)=>{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));if(uv)g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));if(idx)g.setIndex(idx);g.computeVertexNormals();return g};
+  const mesh=(g,color,extra,snow)=>{const m=new THREE.Mesh(g,holed(new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,...extra}),snow));m.frustumCulled=false;group.add(m)};
+  const n=OFFS.length, P=sec.map(row=>row.map(c=>at(c))), V=[], UV=[], I=[];
+  P.forEach((row,i)=>row.forEach((v,j)=>{V.push(...v);UV.push(sec[i][j].u,sec[i][j].v);if(i<P.length-1&&j<n-1){const a=i*n+j;I.push(a,a+1,a+n,a+1,a+n+1,a+n)}}));
+  mesh(geo(V,UV,I),t.tex?'#ffffff':'#8fa08a',t.tex?{map:t.tex}:{},true);
+  // the sides, down to the same depth as the detailed block, with its contour lines
+  const walls=[], minor=[], major=[], step=+$('step').value;
+  for(const j of [0,n-1])for(let i=1;i<P.length;i++){
+    const a=P[i-1][j],b=P[i][j], low=Math.min(-25,a[1]-8,b[1]-8);
+    walls.push(...a,...b,a[0],low,a[2],...b,b[0],low,b[2],a[0],low,a[2]);
+    const top=Math.min(a[1],b[1]);
+    for(let level=Math.ceil((data.h.min+low/EX)/step)*step;(level-data.h.min)*EX<top;level+=step){
+      const y=(level-data.h.min)*EX;(level%25===0?major:minor).push(a[0],y,a[2],b[0],y,b[2]);
+    }
+  }
+  mesh(geo(walls),'#7a6652',{});
+  for(const [v,color] of [[minor,'#a58e72'],[major,'#c2aa8a']]){const l=new THREE.LineSegments(geo(v),holed(new THREE.LineBasicMaterial({color})));l.frustumCulled=false;group.add(l)}
+  const road=[], lines=[], side=[];
+  const ribbon=(out,pts,dirs,o0,o1,lift)=>{
+    for(let i=1;i<pts.length;i++){
+      const A=at(shift({...pts[i-1],...dirs[i-1]},o0),lift), B=at(shift({...pts[i-1],...dirs[i-1]},o1),lift), C=at(shift({...pts[i],...dirs[i]},o0),lift), D=at(shift({...pts[i],...dirs[i]},o1),lift);
+      A[1]=B[1]=(pts[i-1].h-data.h.min)*EX+lift;C[1]=D[1]=(pts[i].h-data.h.min)*EX+lift;
+      out.push(...A,...B,...C,...B,...D,...C);
+    }
+  };
+  ribbon(road,S,S,-3.5,3.5,.18);ribbon(lines,S,S,-3.2,-3,.23);ribbon(lines,S,S,3,3.2,.23);
+  // a deck under the road where it is a bridge
+  for(let i=1;i<S.length;i++)if(S[i].kind==='bridge')for(const o of [-3.8,3.8]){
+    const a=at({...shift(S[i-1],o),h:S[i-1].h},.18), b=at({...shift(S[i],o),h:S[i].h},.18);
+    side.push(...a,...b,a[0],a[1]-1.2,a[2],...b,b[0],b[1]-1.2,b[2],a[0],a[1]-1.2,a[2]);
+  }
+  for(const o of others){
+    const dirs=o.p.map((p,i)=>{const a=o.p[Math.max(0,i-1)],b=o.p[Math.min(o.p.length-1,i+1)],kx=S[0].kx,e=(b.lon-a.lon)*kx,nn=(b.lat-a.lat)*111320,l=Math.hypot(e,nn)||1;return{e:e/l,n:nn/l,kx}});
+    ribbon(road,o.p,dirs,-o.half,o.half,.35);
+  }
+  mesh(geo(road),'#3b3e45',{},false);mesh(geo(lines),'#e8e8e8',{},false);
+  if(side.length)mesh(geo(side),'#9a9a96',{},false);
+}
+// height of the corridor road at a place, metres above sea level
+function farHeight(lat,lon){
+  let best=30,h=null;
+  const a=Math.round(lat*2000),b=Math.round(lon*1000);
+  for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)for(const p of far.grid.get((a+i)+','+(b+j))||[]){const d=metres(p,{lat,lon});if(d<best){best=d;h=p.h}}
+  return h;
+}
+// the whole route, a few kilometres at a time, from the start
+async function preload(run){
+  const all=samples(route.pts), long_=all[all.length-1].s>1e5, per=long_?100:50, res=long_?8:5;
+  let done=0,failed=0,noRoads=false,i=0;
+  const note=()=>destSay(route.text+'\n'+(done<all.length-1?'Loading the route: '+Math.round(100*done/all.length)+' %':failed?'Route loaded, but '+failed+' parts are missing.':noRoads?'Route loaded. Some side roads are missing.':'The whole route is loaded.'));
+  note();
+  while(i<all.length-1&&run===routeRun){
+    // a group of about 5 km, made longer if it would end inside a tunnel or on a bridge
+    let end=Math.min(all.length-1,i+per*10), ways=[];
+    for(;;){
+      const got=await corridorRoads(all.slice(Math.max(0,i-10),end+1));if(!got)noRoads=true;ways=got||[];
+      markStructures(all.slice(i,end+1),ways);
+      if(end===all.length-1||!all[end].kind||end-i>per*40)break;
+      end=Math.min(all.length-1,end+per*4);
+    }
+    if(run!==routeRun)return;
+    const parts=[];for(let a=i;a<end;a+=per)parts.push([a,Math.min(end,a+per)]);
+    let next=0;
+    await Promise.all([0,1,2].map(async()=>{
+      while(next<parts.length&&run===routeRun){
+        const part=parts[next++], S=all.slice(part[0],part[1]+1);
+        try{part.data=await chunkData(S,res);S.forEach(p=>p.raw=part.data.height(p))}catch(e){failed++}
+      }
+    }));
+    if(run!==routeRun)return;
+    // heights missing in a part that failed: carry the last one across
+    for(let k=i;k<=end;k++)if(all[k].raw===undefined)all[k].raw=k?all[k-1].raw??0:0;
+    const from=Math.max(0,i-10), run_=all.slice(from,end+1), keep=run_.slice(0,i-from).map(p=>p.h);
+    roadProfile(run_);keep.forEach((h,k)=>run_[k].h=h); // join on to the previous group
+    for(const part of parts){
+      if(part.data){buildChunk(all.slice(part[0],part[1]+1),part.data,ways);await new Promise(r=>setTimeout(r,30))}
+      done=part[1];if(run!==routeRun)return;note();
+    }
+    i=end;
+  }
+  done=all.length;if(run===routeRun)note();
+}
+// the blue line: on the road where the model is detailed, on the low terrain elsewhere
+function drawRoute(){
+  for(const k of ['line','flag'])if(far[k]){scene.remove(far[k]);far[k].geometry.dispose();far[k].material.dispose();far[k]=null}
+  if(!route)return;
+  const P=route.pts, V=[];let prev=null,lastY=null;
+  const snapY=q=>{
+    let y=ground(q.x,q.z),best=1e9;
+    if(roadNet)carRoads()(q,7,(ln,i,t,d)=>{const a=ln.p[i-1],c=ln.p[i];let h=a.y+(c.y-a.y)*t;if(!ln.tunnel&&!ln.bridge&&!roadNet.graded)h=y;const score=d+(lastY===null?0:Math.abs(h-lastY));if(score<best){best=score;y2=h}return null});
+    const out=best<1e9?y2:y;y2=0;return out;
+  };
+  let y2=0;
+  const point=(lat,lon)=>{
+    const q=local(lat,lon);let y,half;
+    if(inside(q)){y=snapY(q)+.3;half=1.1;lastY=y-.3}
+    else{const h=farHeight(lat,lon);y=h!==null?(h-data.h.min)*EX+.35:lastY!==null?lastY+.35:ground(q.x,q.z)+.35;half=1.3;lastY=y-.35}
+    return{x:q.x,y,z:q.z,half};
+  };
+  const push=c=>{
+    if(prev){
+      const dx=c.x-prev.x,dz=c.z-prev.z,l=Math.hypot(dx,dz)||1,nx=-dz/l,nz=dx/l;
+      const A=[prev.x+nx*prev.half,prev.y,prev.z+nz*prev.half],B=[prev.x-nx*prev.half,prev.y,prev.z-nz*prev.half],C=[c.x+nx*c.half,c.y,c.z+nz*c.half],D=[c.x-nx*c.half,c.y,c.z-nz*c.half];
+      V.push(...A,...B,...C,...B,...D,...C);
+    }
+    prev=c;
+  };
+  for(let i=0;i<P.length;i++){
+    const a=P[Math.max(0,i-1)],b=P[i],m=i?3:1;
+    for(let k=1;k<=m;k++)push(point(a.lat+(b.lat-a.lat)*k/m,a.lon+(b.lon-a.lon)*k/m));
+  }
+  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(V,3));
+  far.line=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:'#2f9bff',side:THREE.DoubleSide,transparent:true,opacity:.7,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-4,polygonOffsetUnits:-4}));
+  far.line.renderOrder=2;far.line.frustumCulled=false;scene.add(far.line);
+  const end=point(route.to.lat,route.to.lon);
+  far.flag=new THREE.Mesh(new THREE.ConeGeometry(5,16,4),new THREE.MeshBasicMaterial({color:'#2fd07a',depthTest:false,transparent:true}));
+  far.flag.rotation.x=Math.PI;far.flag.position.set(end.x,end.y+12,end.z);far.flag.renderOrder=10;scene.add(far.flag);
+}
+// the low-detail layer lives in map coordinates, so it moves when a new detailed area takes over
+function farSync(t){
+  if(!box||!data)return;
+  const key=box.lat+','+box.lon+','+box.w+','+data.h.min+','+EX+','+(roadNet?roadNet.net.length:0);
+  const moved_=key!==far.key;
+  if(!moved_&&!(far.dirty&&t-far.at>1500))return;
+  far.key=key;far.at=t;far.dirty=false;
+  far.hole.value.set(box.w/2,box.h/2);
+  if(moved_)for(const tile_ of far.tiles)placeTile(tile_);
+  drawRoute();
+}
+function routeFix(f){
+  if(wanted){const to=wanted;wanted=null;startRoute(f,to);return}
+  if(!route)return;
+  if(metres(f,route.to)<40){clearRoute('You have arrived at '+route.to.name+'.');return}
+  // off the route for a while: find a new one from here
+  const near=routeNear(f), now=performance.now();
+  if(near.dist<80||gps.speed<2||f.acc>50){route.off=0;return}
+  route.off=route.off||now;
+  if(now-route.off>12000&&now-route.routed>30000){route.routed=now;route.off=0;startRoute(f,route.to)}
+}
+function chooseDest(a){
+  const to={lat:a.representasjonspunkt.lat,lon:a.representasjonspunkt.lon,name:a.adressetekst};
+  $('dest').value=a.adressetekst+', '+a.poststed;$('desthits').replaceChildren();$('destbox').hidden=true;
+  clearRoute();
+  if(gps.fix&&gps.id!==null){startRoute(gps.fix,to);return}
+  wanted=to;destSay('Waiting for your position…');
+  if(gps.id===null)$('gpsbtn').click();
+}
+let destTimer=0, destSeq=0;
+$('destbtn').onclick=()=>{$('destbox').hidden=!$('destbox').hidden;if(!$('destbox').hidden)$('dest').focus()};
+$('destclear').onclick=()=>{clearRoute();$('dest').value='';$('destbox').hidden=true};
+$('destmode').onchange=()=>{if(route&&gps.fix)startRoute(gps.fix,route.to)};
+$('dest').oninput=()=>{
+  clearTimeout(destTimer);const text=$('dest').value.trim(), mine=++destSeq;
+  if(text.length<3){$('desthits').replaceChildren();return}
+  destTimer=setTimeout(async()=>{
+    const api='https://ws.geonorge.no/adresser/v1/sok?treffPerSide=6&';
+    try{
+      let d=await json(api+new URLSearchParams({sok:text+'*'}));
+      if(!d.adresser.length)d=await json(api+new URLSearchParams({sok:text,fuzzy:true}));
+      if(mine!==destSeq)return;
+      $('desthits').replaceChildren(...d.adresser.filter(a=>a.representasjonspunkt).map(a=>{
+        const b=document.createElement('button');b.type='button';b.textContent=a.adressetekst+', '+a.postnummer+' '+a.poststed;b.onclick=()=>chooseDest(a);return b;
+      }));
+      if(!d.adresser.length)$('desthits').textContent='No address found.';
+    }catch(e){if(mine===destSeq)$('desthits').textContent='Address search failed.'}
+  },350);
 };
 
 $('load').click();
