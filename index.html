@@ -51,6 +51,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 #gps{position:fixed;top:10px;right:10px;z-index:4;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 #gps #detail{width:auto;margin:0;padding:8px 10px;background:var(--night);color:var(--snow);border-radius:8px;box-shadow:0 2px 8px #0006}
 #gps #used{padding:5px 10px;font-size:12px;font-variant-numeric:tabular-nums}
+#mvpad{display:flex;gap:4px}#mvpad[hidden]{display:none}
 #gps button{width:auto;margin:0;padding:10px 14px;background:var(--night);box-shadow:0 2px 8px #0006}
 #gpsmsg,.gpsnote{max-width:240px;background:var(--snow);color:var(--night);padding:8px 10px;border-radius:10px;font-size:13px;white-space:pre-line}
 #destbox{width:min(290px,calc(100vw - 20px));background:var(--night);color:var(--snow);padding:10px;border-radius:12px;box-shadow:0 4px 14px #0008}
@@ -102,13 +103,13 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <p id="imphint"></p>
 <div class="row"><button id="impcancel">Cancel</button><button id="impfit" hidden>Load area here</button><button id="impgo" style="background:var(--lamp);color:#1b1405;font-weight:700;border:0">Import</button></div>
 </div></div>
-<div id="gps"><button id="used" title="Map data downloaded. Tap to reset">⬇ 0 kB</button><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button>
+<div id="gps"><button id="mv13" hidden>✥ Move house 13</button><div id="mvpad" hidden><button data-e="-1" data-n="0">← W</button><button data-e="0" data-n="1">↑ N</button><button data-e="0" data-n="-1">↓ S</button><button data-e="1" data-n="0">E →</button></div><button id="used" title="Map data downloaded. Tap to reset">⬇ 0 kB</button><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button>
 <select id="detail" aria-label="Map while following"><option value="full">Full detail</option><option value="saver">Data saver</option><option value="off">No detailed map</option></select><button id="destbtn">🏁 Destination</button>
 <div id="destbox" hidden><input id="dest" type="search" placeholder="Address or street" autocomplete="off" aria-label="Destination address"><div id="desthits"></div>
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
-<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v21</small></summary>
+<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v22</small></summary>
 <progress id="bar" max="1" hidden></progress>
 <p id="status" role="status">If this message stays, the app isn’t running. Open the downloaded file in Chrome, Edge, Firefox or Safari on a computer.</p>
 <label for="street">Street in Norway (add “, town” to narrow)</label>
@@ -1066,7 +1067,7 @@ const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 
 const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
 // Houses with a fixed colour. Their positions come from the national address register.
 const greens={pts:[],asked:false};
-const tag=t=>$('ver').textContent='v21'+(t?' · '+t:'');
+const tag=t=>$('ver').textContent='v22'+(t?' · '+t:'');
 function findGreens(){
   if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
   greens.asked=true;
@@ -1119,10 +1120,27 @@ const HOME={L:18.05,W:6.72,eave:5.97,ridge:7.91,plinth:.6,
   south:[[4.02,5.35,4.45,5.55],[1.17,2.95,1.37,2.97],[3.81,5.59,2.44,2.97],[1.17,2.11,.05,.5],[2.89,3.83,.05,.5],[4.63,5.57,.05,.5]],
   north:[[1.15,2.95,1.37,2.99],[1.17,2.11,.05,.5],[2.91,3.85,.05,.5],[4.63,5.57,.05,.5]],
   stairs:[[3.24,5.33],[15.69,17.8]], chimneys:[6.3,11.7], annex:[6.1,11.8]};
+// Fine adjustment of where the house and its plot stand, in metres east and north. Remembered on this phone.
+// With no outline to go by, the address points are a few metres west of the house.
+function homeShift(noOutline){
+  try{const v=JSON.parse(localStorage.getItem('home13'));if(v&&v.every(Number.isFinite))return v}catch(e){}
+  return noOutline?[4,0]:[0,0];
+}
+
+function moveHome(e,n){
+  const g=groups.plot, now=g.userData.shift||[0,0];
+  try{localStorage.setItem('home13',JSON.stringify([now[0]+e,now[1]+n]))}catch(err){}
+  for(const o of g.children){o.geometry.dispose();o.material.dispose()}
+  g.clear();g.userData={};
+  for(const m of groups.buildings.children)m.visible=true;
+  drawPlot();
+}
+$('mv13').onclick=()=>$('mvpad').hidden=!$('mvpad').hidden;
+for(const b of $('mvpad').children)b.onclick=()=>moveHome(+b.dataset.e,+b.dataset.n);
 function drawHome(){
   const enu=(x,z)=>[x*box.ux+z*box.uy,x*box.uy-z*box.ux], loc=(e,n)=>({x:e*box.ux+n*box.uy,z:e*box.uy-n*box.ux});
   const area=r=>Math.abs(r.reduce((a,p,i)=>{const q=r[(i+1)%r.length];return a+p.x*q.y-q.x*p.y},0))/2;
-  const houses=groups.buildings.children.filter(m=>m.userData.ring&&area(m.userData.ring)>60);
+  const houses=groups.buildings.children.filter(m=>m.userData.ring&&area(m.userData.ring)>25);
   const pts=greens.pts.map(a=>local(a.lat,a.lon));
   if(!pts.length)return false;
   // The house is the biggest outline at the two address points. The nearest one is not good enough: a shed can be nearer.
@@ -1130,11 +1148,14 @@ function drawHome(){
   const flat=m=>m.userData.ring.map(v=>({x:v.x,z:v.y})), holds=m=>pts.some(p=>pip(p.x,p.z,flat(m)));
   const close=houses.filter(m=>holds(m)||Math.hypot(m.userData.c.x-mid.x,m.userData.c.y-mid.z)<13);
   const main=close.sort((a,b)=>area(b.userData.ring)-area(a.userData.ring))[0]||null;
-  // and the other half, where the two are mapped separately
-  const near=close.filter(m=>m===main||m.userData.ring.some(v=>main.userData.ring.some(w=>v.distanceTo(w)<1.2)));
+  const edge=(p,r)=>Math.min(...r.map((a,i)=>{const b=r[(i+1)%r.length],dx=b.x-a.x,dy=b.y-a.y,t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1)));return Math.hypot(p.x-a.x-dx*t,p.y-a.y-dy*t)}));
+  const touch=(a,b)=>a.userData.ring.some(p=>edge(p,b.userData.ring)<1)||b.userData.ring.some(p=>edge(p,a.userData.ring)<1);
+  const near=main?[main]:[];
+  for(let i=0;i<near.length;i++)for(const m of close)if(!near.includes(m)&&touch(near[i],m))near.push(m);
   // direction of the house from its longest wall, pointing north
   const rings=near.map(m=>m.userData.ring.map(v=>enu(v.x,v.y)));
   const r=main?main.userData.ring.map(v=>enu(v.x,v.y)):[];let dir=[0,1],len=0;
+  const moved13=homeShift(!main);
   r.forEach((a,i)=>{const b=r[(i+1)%r.length],l=Math.hypot(b[0]-a[0],b[1]-a[1]);if(l>len){len=l;dir=[(b[0]-a[0])/l,(b[1]-a[1])/l]}});
   if(Math.abs(dir[0])>Math.abs(dir[1]))dir=[dir[1],-dir[0]]; // the house runs north to south
   if(dir[1]<0)dir=[-dir[0],-dir[1]];
@@ -1142,7 +1163,7 @@ function drawHome(){
   const {L,W,eave,ridge,plinth}=HOME;
   const north=(Math.max(...along)+Math.min(...along))/2+L/2;
   const span=Math.max(...across)-Math.min(...across), west=span>W+.6&&span<W+4?Math.min(...across):(Math.max(...across)+Math.min(...across))/2-W/2;
-  const at=(u,s_)=>loc(dir[0]*(north-u)+east[0]*(west+s_),dir[1]*(north-u)+east[1]*(west+s_));
+  const at=(u,s_)=>loc(dir[0]*(north-u)+east[0]*(west+s_)+moved13[0],dir[1]*(north-u)+east[1]*(west+s_)+moved13[1]);
   const gs=[];for(let u=0;u<=L;u+=L/6)for(const q of [at(u,0),at(u,W)])gs.push(ground(q.x,q.z));
   gs.sort((a,b)=>a-b);
   const base=gs[gs.length>>1], foot=gs[0]-base-.5;
@@ -1201,8 +1222,9 @@ function drawHome(){
     const ring=m.userData.ring.map(v=>({x:v.x,z:v.y})), covered=spots.filter(q=>pip(q.x,q.z,ring)).length;
     if(near.includes(m)||covered>12||covered>area(m.userData.ring)*.3)m.visible=false;
   }
-  const size=r.length?Math.round(Math.max(...along)-Math.min(...along))+' × '+Math.round(Math.max(...across)-Math.min(...across))+' m outline':'address only';
-  groups.plot.userData.home=at(L/2,W/2);
+  const size=(r.length?Math.round(Math.max(...along)-Math.min(...along))+' × '+Math.round(Math.max(...across)-Math.min(...across))+' m outline':'address only')
+    +(moved13[0]||moved13[1]?', moved E'+moved13[0]+' N'+moved13[1]:'');
+  groups.plot.userData.home=at(L/2,W/2);groups.plot.userData.shift=moved13;$('mv13').hidden=false;
   // the plan map is placed from the house too: its house is centred on pixel 782,1161
   return{size,at([px,py]){
     const x=(px-782)*PLOT.m, y=(1161-py)*PLOT.m, c=at(L/2,W/2), [e,n]=enu(c.x,c.z);
