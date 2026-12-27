@@ -108,7 +108,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
-<details open><summary><span style="font-size:20px">Street in 3D</span></summary>
+<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v20</small></summary>
 <progress id="bar" max="1" hidden></progress>
 <p id="status" role="status">If this message stays, the app isn’t running. Open the downloaded file in Chrome, Edge, Firefox or Safari on a computer.</p>
 <label for="street">Street in Norway (add “, town” to narrow)</label>
@@ -1066,12 +1066,13 @@ const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 
 const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
 // Houses with a fixed colour. Their positions come from the national address register.
 const greens={pts:[],asked:false};
+const tag=t=>$('ver').textContent='v20'+(t?' · '+t:'');
 function findGreens(){
   if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
   greens.asked=true;
   cachedJson('https://ws.geonorge.no/adresser/v1/sok?'+new URLSearchParams({adressenavn:'Østreheimsveien',nummer:13,kommunenummer:'0301',treffPerSide:10}))
-    .then(d=>{greens.pts=d.adresser.filter(a=>/^[bc]$/i.test(a.bokstav||'')).map(a=>a.representasjonspunkt);paintGreens()})
-    .catch(()=>{greens.asked=false});
+    .then(d=>{greens.pts=d.adresser.filter(a=>/^[bc]$/i.test(a.bokstav||'')).map(a=>a.representasjonspunkt);paintGreens();drawPlot()})
+    .catch(e=>{console.warn(e);greens.asked=false;tag('13: address lookup failed')});
 }
 const isGreen=(ring,tags)=>(/^østreheimsveien$/i.test(tags['addr:street']||'')&&/(^|[^0-9])13 ?[bc]/i.test(tags['addr:housenumber']||''))
   ||greens.pts.some(p=>{const q=local(p.lat,p.lon);return pip(q.x,q.z,ring.map(v=>({x:v.x,z:v.y})))});
@@ -1092,6 +1093,162 @@ function houseColours(c,ring,tags){
   const kind=tags.building||'', set=/apartments|dormitory|school|kindergarten/.test(kind)?WALLS.flats:/industrial|warehouse|commercial|retail|office|hangar/.test(kind)?WALLS.works:WALLS.home;
   const own=/^(#[0-9a-f]{3}|#[0-9a-f]{6}|white|red|yellow|grey|gray|brown|blue|green|black|beige)$/i;
   return[isGreen(ring,tags)?HERREGARD:own.test(tags['building:colour']||'')?tags['building:colour'].toLowerCase():pick(set,1),own.test(tags['roof:colour']||'')?tags['roof:colour'].toLowerCase():pick(ROOFS,7.31)];
+}
+// Plot details around Østreheimsveien 13, traced from a screenshot of Oslo PBE's Planinnsyn map (27.12.2026).
+// Numbers are pixels in that picture, north up. It is placed by matching its houses with the houses on the model.
+const PLOT={
+  m:20/304, // metres per pixel, from the 20 m scale bar
+  buildings:[
+    [[722,1018],[842,1018],[842,1115],[858,1115],[858,1205],[842,1205],[842,1305],[722,1305]],
+    [[438,962],[523,962],[523,1030],[438,1030]],
+    [[390,1178],[498,1180],[495,1287],[386,1283]],
+    [[913,1032],[957,1022],[972,1085],[927,1095]],
+    [[912,1176],[948,1186],[922,1272],[888,1263]]],
+  hedge:[[[360,750],[500,710],[855,622]],[[355,948],[895,937]],[[392,1167],[655,1160]],[[918,790],[945,860],[972,940]],[[345,1535],[320,1620],[302,1730]],
+    [[308,1733],[630,1712]],[[675,1720],[683,1795]],[[962,505],[990,578]],[[700,468],[780,488]],[[870,1648],[935,1640]],[[3,1398],[75,1398]],[[715,2105],[815,2125]]],
+  fence:[[[212,620],[222,960],[228,1335]],[[0,1015],[216,962]],[[347,1010],[345,1170]],[[895,937],[1078,930]],[[972,940],[975,1040],[955,1310],[1078,1320]],
+    [[0,1405],[215,1395]],[[335,1440],[1078,1420]],[[955,1470],[1015,1600],[1070,1720]],[[315,1805],[560,1890],[860,1985]]],
+  manholes:[[414,682],[488,917],[253,1080],[928,618],[636,1397],[740,1397],[146,1886],[227,1903]]
+};
+// 13B and 13C as on the facade drawings A40-02 and A40-03 (2022). Metres. u runs from the north end,
+// s from the west wall towards the east, v up from the ground. Windows are [from, to, bottom, top].
+const HOME={L:18.05,W:6.72,eave:5.97,ridge:7.91,plinth:.6,
+  west:[[.98,1.74,3.63,5.51],[3.65,4.92,4.42,5.51],[6.8,8.09,4.42,5.51],[9.95,11.25,4.42,5.51],[13.11,14.4,4.42,5.51],[16.28,17.07,3.63,5.51],
+    [.45,2.25,1.31,2.95],[3.63,4.94,.65,2.93],[5.41,8.09,1.78,2.93],[9.92,12.63,1.78,2.93],[12.86,14.64,1.31,2.93],[15.75,17.72,.65,2.93],
+    [.88,1.86,.05,.45],[7.07,7.82,.05,.45],[10.22,10.94,.05,.45],[13.36,14.11,.05,.45]],
+  south:[[4.02,5.35,4.45,5.55],[1.17,2.95,1.37,2.97],[3.81,5.59,2.44,2.97],[1.17,2.11,.05,.5],[2.89,3.83,.05,.5],[4.63,5.57,.05,.5]],
+  north:[[1.15,2.95,1.37,2.99],[1.17,2.11,.05,.5],[2.91,3.85,.05,.5],[4.63,5.57,.05,.5]],
+  stairs:[[3.24,5.33],[15.69,17.8]], chimneys:[6.3,11.7], annex:[6.1,11.8]};
+function drawHome(){
+  const enu=(x,z)=>[x*box.ux+z*box.uy,x*box.uy-z*box.ux], loc=(e,n)=>({x:e*box.ux+n*box.uy,z:e*box.uy-n*box.ux});
+  const area=r=>Math.abs(r.reduce((a,p,i)=>{const q=r[(i+1)%r.length];return a+p.x*q.y-q.x*p.y},0))/2;
+  const houses=groups.buildings.children.filter(m=>m.userData.ring&&area(m.userData.ring)>60);
+  const pts=greens.pts.map(a=>local(a.lat,a.lon));
+  let main=null,d=12;
+  for(const p of pts)for(const m of houses){
+    const ring=m.userData.ring;
+    const l=pip(p.x,p.z,ring.map(v=>({x:v.x,z:v.y})))?0:Math.min(...ring.map(v=>Math.hypot(v.x-p.x,v.y-p.z)));
+    if(l<d||(l===d&&main&&area(ring)>area(main.userData.ring))){d=l;main=m}
+  }
+  if(!pts.length)return false;
+  // every footprint at 13B or 13C counts, in case the two halves are mapped separately
+  const near=houses.filter(m=>m===main||pts.some(p=>pip(p.x,p.z,m.userData.ring.map(v=>({x:v.x,z:v.y})))));
+  // direction of the house from its longest wall, pointing north
+  const rings=near.map(m=>m.userData.ring.map(v=>enu(v.x,v.y)));
+  const r=main?main.userData.ring.map(v=>enu(v.x,v.y)):[];let dir=[0,1],len=0;
+  r.forEach((a,i)=>{const b=r[(i+1)%r.length],l=Math.hypot(b[0]-a[0],b[1]-a[1]);if(l>len){len=l;dir=[(b[0]-a[0])/l,(b[1]-a[1])/l]}});
+  if(Math.abs(dir[0])>Math.abs(dir[1]))dir=[dir[1],-dir[0]]; // the house runs north to south
+  if(dir[1]<0)dir=[-dir[0],-dir[1]];
+  const east=[dir[1],-dir[0]], all=rings.length?rings.flat():pts.map(p=>enu(p.x,p.z)), along=all.map(p=>p[0]*dir[0]+p[1]*dir[1]), across=all.map(p=>p[0]*east[0]+p[1]*east[1]);
+  const {L,W,eave,ridge,plinth}=HOME;
+  const north=(Math.max(...along)+Math.min(...along))/2+L/2;
+  const span=Math.max(...across)-Math.min(...across), west=span>W+.6&&span<W+4?Math.min(...across):(Math.max(...across)+Math.min(...across))/2-W/2;
+  const at=(u,s_)=>loc(dir[0]*(north-u)+east[0]*(west+s_),dir[1]*(north-u)+east[1]*(west+s_));
+  const gs=[];for(let u=0;u<=L;u+=L/6)for(const q of [at(u,0),at(u,W)])gs.push(ground(q.x,q.z));
+  gs.sort((a,b)=>a-b);
+  const base=gs[gs.length>>1], foot=gs[0]-base-.5;
+  const lists={wall:[],batten:[],trim:[],glass:[],roof:[],step:[],plinth:[]};
+  const P=(u,s_,v)=>{const q=at(u,s_);return[q.x,base+v,q.z]};
+  const face=(list,c)=>{const p=c.map(a=>P(...a));for(let i=2;i<p.length;i++)lists[list].push(...p[0],...p[i-1],...p[i])};
+  const slab=(list,u0,u1,s0,s1,v0,v1)=>{
+    const c=(i,j,k)=>[i?u1:u0,j?s1:s0,k?v1:v0];
+    for(const k of [0,1])face(list,[c(0,0,k),c(1,0,k),c(1,1,k),c(0,1,k)]);
+    for(const j of [0,1])face(list,[c(0,j,0),c(1,j,0),c(1,j,1),c(0,j,1)]);
+    for(const i of [0,1])face(list,[c(i,0,0),c(i,1,0),c(i,1,1),c(i,0,1)]);
+  };
+  const top=s_=>eave+(ridge-eave)*(1-Math.abs(s_-W/2)/(W/2));
+  slab('plinth',.02,L-.02,.02,W-.02,foot,plinth);
+  for(const s_ of [0,W])face('wall',[[0,s_,plinth],[L,s_,plinth],[L,s_,eave],[0,s_,eave]]);
+  for(const u of [0,L])face('wall',[[u,0,plinth],[u,W,plinth],[u,W,eave],[u,W/2,ridge],[u,0,eave]]);
+  // standing timber cladding
+  for(let u=.15;u<L;u+=.32){slab('batten',u,u+.05,-.035,0,plinth,eave);slab('batten',u,u+.05,W,W+.035,plinth,eave)}
+  for(let s_=.15;s_<W;s_+=.32){slab('batten',-.035,0,s_,s_+.05,plinth,top(s_)-.05);slab('batten',L,L+.035,s_,s_+.05,plinth,top(s_)-.05)}
+  // windows and doors: white frame, glass, and a post in the wide ones
+  const pane=(u0,u1,s0,s1,v0,v1,side)=>{
+    const out=(list,m,depth)=>side===0?slab(list,u0+m,u1-m,-depth,0,v0+m,v1-m):side===1?slab(list,-depth,0,s0+m,s1-m,v0+m,v1-m):slab(list,L,L+depth,s0+m,s1-m,v0+m,v1-m);
+    out('trim',-.04,.06);out('glass',.08,.075);
+    const wide=side===0?u1-u0:s1-s0;
+    if(wide>1.25){const c=side===0?(u0+u1)/2:(s0+s1)/2;
+      if(side===0)slab('trim',c-.05,c+.05,-.09,0,v0,v1);else if(side===1)slab('trim',-.09,0,c-.05,c+.05,v0,v1);else slab('trim',L,L+.09,c-.05,c+.05,v0,v1)}
+  };
+  for(const [a,b,v0,v1] of HOME.west)pane(a,b,0,0,v0,v1,0);
+  for(const [a,b,v0,v1] of HOME.north)pane(0,0,a,b,v0,v1,1);
+  for(const [a,b,v0,v1] of HOME.south)pane(0,0,a,b,v0,v1,2);
+  // roof, with white boards along the gables and eaves
+  const slope=(ridge-eave)/(W/2), over=.28, low=eave-over*slope;
+  for(const [edge,mid] of [[-over,W/2],[W+over,W/2]]){
+    face('roof',[[-.1,edge,low+.18],[L+.1,edge,low+.18],[L+.1,mid,ridge+.18],[-.1,mid,ridge+.18]]);
+    face('trim',[[-.1,edge,low],[L+.1,edge,low],[L+.1,edge,low+.18],[-.1,edge,low+.18]]);
+    for(const u of [-.11,L+.11])face('trim',[[u,edge,low],[u,mid,ridge],[u,mid,ridge+.18],[u,edge,low+.18]]);
+  }
+  for(const u of HOME.chimneys)slab('plinth',u-.23,u+.23,W/2+.75,W/2+1.2,ridge-.9,ridge+.62);
+  // the lean-to on the east side
+  const [a0,a1]=HOME.annex, e=W+1.06;
+  face('wall',[[a0,e,plinth],[a1,e,plinth],[a1,e,3.3],[a0,e,3.3]]);
+  for(const u of [a0,a1])face('wall',[[u,W,plinth],[u,e,plinth],[u,e,3.3],[u,W,3.6]]);
+  face('roof',[[a0-.15,W,3.75],[a1+.15,W,3.75],[a1+.15,e+.2,3.4],[a0-.15,e+.2,3.4]]);
+  slab('plinth',a0,a1,W,e,foot,plinth);
+  for(let u=a0+.15;u<a1;u+=.32)slab('batten',u,u+.05,e,e+.035,plinth,3.3);
+  for(const [u0,u1] of HOME.stairs)for(let k=0;k<4;k++)slab('step',u0,u1,-1.8+k*.45,0,foot,(k+1)*.16);
+  const colours={wall:HERREGARD,batten:'#7a7949',trim:'#f4f2ea',glass:'#5b7488',roof:'#45474a',step:'#a9a7a0',plinth:'#cfccc3'};
+  for(const k of Object.keys(lists)){
+    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(lists[k],3));geo.computeVertexNormals();
+    groups.plot.add(new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color:colours[k],side:THREE.DoubleSide,flatShading:true})));
+  }
+  // the plain blocks it replaces
+  for(const m of groups.buildings.children){
+    if(!m.userData.c)continue;
+    const [x,y]=enu(m.userData.c.x,m.userData.c.y), u=north-(x*dir[0]+y*dir[1]), s_=x*east[0]+y*east[1]-west;
+    if(near.includes(m)||(u>0&&u<L&&s_>0&&s_<W))m.visible=false;
+  }
+  groups.plot.userData.home=at(L/2,W/2);
+  // the plan map is placed from the house too: its house is centred on pixel 782,1161
+  return{at([px,py]){
+    const x=(px-782)*PLOT.m, y=(1161-py)*PLOT.m, c=at(L/2,W/2), [e,n]=enu(c.x,c.z);
+    return loc(e+east[0]*x+dir[0]*y,n+east[1]*x+dir[1]*y);
+  }};
+}
+function drawPlot(){try{addPlot()}catch(e){console.warn(e);tag('13 error: '+e.message)}}
+function addPlot(){
+  const g=groups.plot;
+  if(!g||g.userData.done||!greens.pts.length||!data||box.big)return;
+  if(!greens.pts.some(a=>inside(local(a.lat,a.lon))))return;
+  g.userData.done=true;
+  const note=t=>say($('status').textContent+'\n'+t);
+  const fit=drawHome();
+  if(!fit)return tag('13: not found');
+  // buildings on the map that the model lacks
+  const have=groups.buildings.children.filter(m=>m.userData.ring);
+  PLOT.buildings.forEach((b,i)=>{
+    if(!i)return;
+    const ring=b.map(fit.at), c={x:ring.reduce((a,q)=>a+q.x,0)/ring.length,z:ring.reduce((a,q)=>a+q.z,0)/ring.length};
+    if(!ring.every(inside)||have.some(m=>pip(c.x,c.z,m.userData.ring.map(v=>({x:v.x,z:v.y})))||Math.hypot(m.userData.c.x-c.x,m.userData.c.y-c.z)<3))return;
+    house([ring.concat(ring[0])],{building:i?'garage':'house',height:i?'3':'7'});
+  });
+  const hedge=[], wood=[], iron=[];
+  const block=(list,x,y,z,w,h,d,rot)=>{
+    const geo=new THREE.BoxGeometry(w,h,d).toNonIndexed();geo.rotateY(rot);geo.translate(x,y,z);
+    const a=geo.attributes.position.array;for(let i=0;i<a.length;i++)list.push(a[i]);geo.dispose();
+  };
+  const along=(line,step,each)=>{
+    const p=line.map(fit.at);
+    for(let i=1;i<p.length;i++){
+      const a=p[i-1],b=p[i],l=Math.hypot(b.x-a.x,b.z-a.z),n=Math.max(1,Math.round(l/step)),rot=Math.atan2(b.x-a.x,b.z-a.z);
+      for(let k=0;k<n;k++){const q=f=>({x:a.x+(b.x-a.x)*f,z:a.z+(b.z-a.z)*f});const m=q((k+.5)/n);if(inside(m))each(q(k/n),m,l/n,rot,k)}
+    }
+  };
+  for(const line of PLOT.hedge)along(line,.7,(s,m,len,rot,k)=>{const h=1.25+(k*7%3)*.12;block(hedge,m.x,ground(m.x,m.z)+h/2,m.z,.8+(k%2)*.12,h,len+.1,rot)});
+  for(const line of PLOT.fence)along(line,1.8,(s,m,len,rot)=>{
+    const slope=ground(m.x,m.z);block(wood,s.x,ground(s.x,s.z)+.55,s.z,.11,1.1,.11,rot);
+    block(wood,m.x,slope+.9,m.z,.05,.09,len,rot);block(wood,m.x,slope+.5,m.z,.05,.09,len,rot);
+  });
+  for(const px of PLOT.manholes){const q=fit.at(px);if(inside(q))block(iron,q.x,ground(q.x,q.z)+.14,q.z,.6,.08,.6,0)}
+  for(const [list,color] of [[hedge,'#3f6b3a'],[wood,'#8a6a48'],[iron,'#3a3f48']]){
+    if(!list.length)continue;
+    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(list,3));geo.computeVertexNormals();
+    g.add(new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color})));
+  }
+  note('Østreheimsveien 13: house, hedges, fences and outbuildings added.');tag('13 drawn');
 }
 function house(rings,tags){
   rings=rings.map(r=>r.slice(0,-1).map(q=>new THREE.Vector2(q.x,q.z))).filter(r=>r.length>2);
@@ -1533,7 +1690,7 @@ function build(){
   world.traverse(o=>{if(o.geometry)o.geometry.dispose();const u=o.material?.uniforms?.uShore;if(u){u.value.dispose();o.material.dispose()}});
   EX=+$('exag').value||1;
   scene.remove(world);world=new THREE.Group();scene.add(world);
-  for(const k of ['buildings','roads','lamps','trees','rails','lifts','water','wfs','street','pistes'])world.add(groups[k]=new THREE.Group());
+  for(const k of ['buildings','roads','lamps','trees','rails','lifts','water','wfs','street','pistes','plot'])world.add(groups[k]=new THREE.Group());
 
   const {net,joints,nodes,tunnelZ,graded}=planRoads();
   roadNet={net,graded,idx:null};gps.framed=null; // a load moves the camera, so frame the car again
@@ -1769,7 +1926,7 @@ function build(){
     lamps.forEach((l,i)=>{const y=ground(l.x,l.z);o.position.set(l.x,y+3,l.z);o.updateMatrix();poles.setMatrixAt(i,o.matrix);o.position.y=y+6.3;o.updateMatrix();bulbs.setMatrixAt(i,o.matrix)});
     poles.frustumCulled=bulbs.frustumCulled=false;groups.lamps.add(poles,bulbs);
   }
-  drawStreet(net);drawTrees();drawWfs();toggle();
+  drawStreet(net);drawTrees();drawWfs();toggle();setTimeout(drawPlot);
   say(data.warn.map(w=>w+'\n').join('')+(box.big?'Large area: simplified, with flat-roofed houses and only mapped trees.\n':'')+`${groups.buildings.userData.n||0} houses, ${groups.buildings.userData.m||0} with measured heights and roofs\n${data.nvdb&&(data.nvdb.segs.length||data.nvdb.widths.length)?'NVDB: '+data.nvdb.segs.length+' road segments with heights, '+data.nvdb.widths.length+' width records\n':''}${groups.water.userData.n?groups.water.userData.n+' water areas\n':''}${groups.roads.userData.br||groups.roads.userData.tn?(groups.roads.userData.br||0)+' bridges and '+(groups.roads.userData.tn||0)+' tunnels ('+(groups.roads.userData.real||0)+' with NVDB heights, '+(groups.roads.userData.guess||0)+' estimated)\n':''}${groups.rails.userData.n?groups.rails.userData.n+' railway pieces\n':''}${groups.lifts.userData.n?groups.lifts.userData.n+' lifts and power lines\n':''}${groups.street.userData.lines||groups.street.userData.things?groups.street.userData.lines+' fences and walls, '+groups.street.userData.things+' pieces of street furniture\n':''}${groups.trees.userData.n} trees${groups.trees.userData.total>groups.trees.userData.n?' of '+groups.trees.userData.total+' found':''} (${groups.trees.userData.info})\n${real?real+' mapped lampposts':lamps.length+' estimated lampposts (none mapped here, so placed every 30 m)'}\nLowest ground: ${Math.round(data.h.min)} m above sea level\n${parts().name} is marked with orange edges.\nMap © Kartverket. Houses, roads and lamps © OpenStreetMap contributors. Bridges and tunnels: NVDB, Statens vegvesen, where available.`);
 }
 
