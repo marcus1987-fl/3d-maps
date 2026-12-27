@@ -1057,7 +1057,43 @@ function cable(p,hEnd,hMid,clear,out,hang){
     }
   }
 }
-function house(rings,tags,mats){
+// House colours common in Oslo. Each house keeps its colour from one visit to the next.
+const WALLS={home:['#eeeae0','#eeeae0','#eeeae0','#e8dcb0','#e8dcb0','#d9ad5c','#c98f4e','#8e3b32','#8e3b32','#8797a3','#bfc0bb','#5c6064','#9aa890'],
+  flats:['#e8dcb0','#eeeae0','#d9ad5c','#bfc0bb','#a8624a','#a8624a','#d8c3a5'],
+  works:['#bfc0bb','#9a9da1','#d5d3cc','#8b6f5e']};
+const ROOFS=['#9a4f43','#9a4f43','#7a3b33','#3f4145','#3f4145','#5d6065'];
+const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 8413)
+const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
+// Houses with a fixed colour. Their positions come from the national address register.
+const greens={pts:[],asked:false};
+function findGreens(){
+  if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
+  greens.asked=true;
+  cachedJson('https://ws.geonorge.no/adresser/v1/sok?'+new URLSearchParams({adressenavn:'Østreheimsveien',nummer:13,kommunenummer:'0301',treffPerSide:10}))
+    .then(d=>{greens.pts=d.adresser.filter(a=>/^[bc]$/i.test(a.bokstav||'')).map(a=>a.representasjonspunkt);paintGreens()})
+    .catch(()=>{greens.asked=false});
+}
+const isGreen=(ring,tags)=>(/^østreheimsveien$/i.test(tags['addr:street']||'')&&/(^|[^0-9])13 ?[bc]/i.test(tags['addr:housenumber']||''))
+  ||greens.pts.some(p=>{const q=local(p.lat,p.lon);return pip(q.x,q.z,ring.map(v=>({x:v.x,z:v.y})))});
+// an address point can fall just outside its house, so then the nearest one within 12 m is painted
+function paintGreens(){
+  if(!box||box.big||!groups.buildings)return;
+  const houses=groups.buildings.children, green=m=>m.material=[paint_(HERREGARD),m.material[1]];
+  for(const p of greens.pts){
+    const q=local(p.lat,p.lon);
+    if(houses.some(m=>m.userData.ring&&pip(q.x,q.z,m.userData.ring.map(v=>({x:v.x,z:v.y}))))){houses.forEach(m=>m.userData.ring&&isGreen(m.userData.ring,m.userData.tags||{})&&green(m));continue}
+    let best=null,d=12;
+    for(const m of houses){if(!m.userData.ring)continue;for(const v of m.userData.ring){const l=Math.hypot(v.x-q.x,v.y-q.z);if(l<d){d=l;best=m}}}
+    if(best)green(best);
+  }
+}
+function houseColours(c,ring,tags){
+  const at=toLL(c.x,c.y), n=Math.abs(Math.sin(Math.round(at.lat*2e4)*12.9898+Math.round(at.lon*1e4)*78.233))*43758.5453, pick=(list,k)=>list[Math.floor((n*k%1)*list.length)];
+  const kind=tags.building||'', set=/apartments|dormitory|school|kindergarten/.test(kind)?WALLS.flats:/industrial|warehouse|commercial|retail|office|hangar/.test(kind)?WALLS.works:WALLS.home;
+  const own=/^(#[0-9a-f]{3}|#[0-9a-f]{6}|white|red|yellow|grey|gray|brown|blue|green|black|beige)$/i;
+  return[isGreen(ring,tags)?HERREGARD:own.test(tags['building:colour']||'')?tags['building:colour'].toLowerCase():pick(set,1),own.test(tags['roof:colour']||'')?tags['roof:colour'].toLowerCase():pick(ROOFS,7.31)];
+}
+function house(rings,tags){
   rings=rings.map(r=>r.slice(0,-1).map(q=>new THREE.Vector2(q.x,q.z))).filter(r=>r.length>2);
   if(!rings.length)return;
   const [outer,...holes]=rings;
@@ -1099,12 +1135,12 @@ function house(rings,tags,mats){
   bu.n=(bu.n||0)+1;if(measured)bu.m=(bu.m||0)+1;
   if(box.big){
     // Large areas: one shared mesh, to keep the number of objects small
-    const W=bu.W||(bu.W=[]), Rf=bu.R||(bu.R=[]);
-    for(let i=0;i<walls*3;i++)W.push(v[i]);
-    for(let i=walls*3;i<v.length;i++)Rf.push(v[i]);
+    const [wc,rc]=houseColours(c,outer,tags), parts_=bu.parts||(bu.parts=new Map());
+    const put=(color,from,to)=>{let a=parts_.get(color);if(!a)parts_.set(color,a=[]);for(let i=from;i<to;i++)a.push(v[i])};
+    put(wc,0,walls*3);put(rc,walls*3,v.length);
     return;
   }
-  const m=new THREE.Mesh(g,mats);m.userData={measured,tags,ring:outer,c,top:base+roofAt(c.x,c.y),height:roofAt(c.x,c.y)};groups.buildings.add(m);
+  const m=new THREE.Mesh(g,houseColours(c,outer,tags).map(paint_));m.userData={measured,tags,ring:outer,c,top:base+roofAt(c.x,c.y),height:roofAt(c.x,c.y)};groups.buildings.add(m);
 }
 const local=(lat,lon)=>{const e=(lon-box.lon)*box.kx,n=(lat-box.lat)*box.ky;return{x:e*box.ux+n*box.uy,z:e*box.uy-n*box.ux}};
 let EX=1; // terrain exaggeration, read once per build rather than at every height lookup
@@ -1532,7 +1568,6 @@ function build(){
   world.add(solidMesh=new THREE.Mesh(sg,new THREE.MeshLambertMaterial({color:'#7a6652',side:THREE.DoubleSide})));
   drawContours(ring,low);
 
-  const mats=['#e6ddd0','#9a4f43'].map(color=>new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));
   const roadV=new Map(), bucket=(key,rank=2)=>{let b=roadV.get(key);if(!b)roadV.set(key,b={pos:[],uv:[],rank});return b};
   const capped=new Set(), endCap=(q,half,rank,key,Y)=>{const k=key+'|'+Math.round(q.x*2)+','+Math.round(q.z*2);if(capped.has(k))return;capped.add(k);cap(q,half,Y,bucket(key,rank))};
   const railV={bed:[],rail:[]}, cableV=[], chairs=[], masts=[], ends=[], bridgeV=[], tubeV=[], floorV=[], capV=[], piers=[], portals=[], frameV=[], osmStr=[];let nRail=0,nLift=0,nBr=0,nTn=0,nReal=0,nGuess=0;
@@ -1628,14 +1663,14 @@ function build(){
     if(e.type==='relation'){
       const part=role=>e.members.filter(m=>m.role===role&&m.geometry?.length>3).map(m=>m.geometry.map(g=>local(g.lat,g.lon))).filter(r=>Math.hypot(r[0].x-r.at(-1).x,r[0].z-r.at(-1).z)<.1);
       const outers=part('outer'), inners=part('inner');
-      for(const o of outers)if(o.every(inside))house([o,...(outers.length===1?inners:[])],e.tags,mats);
+      for(const o of outers)if(o.every(inside))house([o,...(outers.length===1?inners:[])],e.tags);
       continue;
     }
     if(e.type!=='way'||!e.geometry)continue;
     const t=e.tags, p=e.geometry.map(g=>local(g.lat,g.lon));
     if(deferred.has(e)){if(t.railway&&t.tunnel==='yes')nRail++;continue}
     if(t.building){
-      if(p.every(inside))house([p],t,mats);
+      if(p.every(inside))house([p],t);
     }else if(t.railway){
       const w=net.find(o=>o.e===e);
       if(w&&w.prof)rails(w.prof.map(v=>v.n),profile(w));
@@ -1718,12 +1753,11 @@ function build(){
   }
   groups.rails.userData.n=nRail;groups.lifts.userData.n=nLift;
   const bu=groups.buildings.userData;
-  if(bu.W){
-    const g=new THREE.BufferGeometry(), all=bu.W.concat(bu.R);
-    g.setAttribute('position',new THREE.Float32BufferAttribute(all,3));
-    g.addGroup(0,bu.W.length/3,0);g.addGroup(bu.W.length/3,bu.R.length/3,1);g.computeVertexNormals();
-    groups.buildings.add(new THREE.Mesh(g,mats));
+  for(const [color,list] of bu.parts||[]){
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(list,3));g.computeVertexNormals();
+    groups.buildings.add(new THREE.Mesh(g,paint_(color)));
   }
+  bu.parts=null;findGreens();paintGreens();
 
   let lamps=data.osm.filter(e=>e.tags?.highway==='street_lamp').map(e=>local(e.lat,e.lon)).filter(inside);
   real=lamps.length;
@@ -2347,6 +2381,8 @@ function drawSliceMap(){
     if(area&&!area.error){g.setLineDash([10,8]);g.lineWidth=3;path(rect(area));g.closePath();g.stroke();g.setLineDash([])}
   }
   sm.pts.forEach((q,i)=>{const [x,y]=toPx(q.e,q.n);g.beginPath();g.arc(x,y,!line&&!i&&!sm.closed?14:line?7:9,0,7);g.fillStyle=i?'#ffb547':'#fff';g.fill();g.strokeStyle='#172033';g.lineWidth=3;g.stroke()});
+  const me=gpsOnMap();
+  if(me){const [x,y]=toPx(me.e,me.n);g.beginPath();g.arc(x,y,11,0,7);g.fillStyle='#2f7bff';g.fill();g.strokeStyle='#fff';g.lineWidth=4;g.stroke()}
   // scale bar
   const m=[50,100,200,500,1000,2000,5000,10000,20000,50000].find(v=>v/sm.span*cv.width>=130)||50000, wpx=m/sm.span*cv.width;
   g.fillStyle='#fff';g.fillRect(20,cv.height-30,wpx,6);g.font='bold 22px sans-serif';g.fillText(m+' m',20,cv.height-38);
@@ -2376,7 +2412,7 @@ function fetchSliceMap(delay=300){
 function openSlice(){
   if(!box)return say('Load a street first.');
   closeBubble();
-  Object.assign(sm,{pts:[],closed:false,flip:false,img:null,ie:null,cx:0,cy:0,span:Math.min(40000,Math.max(3000,3*Math.max(box.aw,box.ah)))});
+  Object.assign(sm,{pts:[],closed:false,flip:false,img:null,ie:null,cx:gpsOnMap()?.e||0,cy:gpsOnMap()?.n||0,span:Math.min(40000,Math.max(3000,3*Math.max(box.aw,box.ah)))});
   $('mapmodal').hidden=false;drawSliceMap();fetchSliceMap(0);
 }
 function zoomMap(f,px=cv.width/2,py=cv.height/2){
@@ -2414,14 +2450,14 @@ cv.addEventListener('pointerup',e=>{
 });
 $('zin').onclick=()=>zoomMap(.7);
 $('zout').onclick=()=>zoomMap(1.45);
-$('zhome').onclick=()=>{sm.cx=sm.cy=0;drawSliceMap();fetchSliceMap()};
+$('zhome').onclick=()=>{const c=gpsOnMap();sm.cx=c?c.e:0;sm.cy=c?c.n:0;drawSliceMap();fetchSliceMap()};
 $('smode').onchange=()=>{sm.pts=[];sm.closed=false;drawSliceMap()};
 $('sundo').onclick=()=>{if(sm.closed)sm.closed=false;else sm.pts.pop();drawSliceMap()};
 $('sshape').onclick=()=>{if(sm.pts.length>=3)sm.closed=true;drawSliceMap()};
 $('swidth').oninput=drawSliceMap;
 $('sclear').onclick=()=>{sm.pts=[];sm.closed=false;drawSliceMap()};
 $('sclose').onclick=()=>{$('mapmodal').hidden=true};
-$('sgo').onclick=async()=>{const b=currentSlice();if(!b||b.error)return;$('mapmodal').hidden=true;await loadArea(b)};
+$('sgo').onclick=async()=>{const b=currentSlice();if(!b||b.error)return;$('mapmodal').hidden=true;ahead.next=null;gps.loaded=performance.now();gps.y=null;await loadArea(b)};
 $('slice').onclick=openSlice;
 
 // ---- IFC export
@@ -2600,7 +2636,17 @@ $('igo').onclick=async()=>{
 $('slice').textContent='Slice…';
 $('xray').onchange=xray;
 $('cover').onchange=()=>{if(data)build()};
-$('area').onchange=()=>{if(!$('mapmodal').hidden)drawSliceMap();else $('load').click()};
+// With GPS on, a new area size or a slice starts from where the phone is, not from the street
+const gpsHere=()=>gps.id!==null&&gps.fix?gps.pos||gps.fix:null;
+const gpsOnMap=()=>{const p=gpsHere();return p?{e:(p.lon-box.lon)*box.kx,n:(p.lat-box.lat)*box.ky}:null};
+$('area').onchange=()=>{
+  if(!$('mapmodal').hidden)return drawSliceMap();
+  const p=gpsHere();
+  if(!p)return $('load').click();
+  if($('load').disabled)return;
+  ahead.next=null;gps.loaded=performance.now();gps.y=null;
+  loadArea(areaBox(p.lat,p.lon,Math.max(1000,+$('area').value)));
+};
 // ---- IFC import
 const imports=[];
 let pendingImport=null, ifcApi=null;
