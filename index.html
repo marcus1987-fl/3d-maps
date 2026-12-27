@@ -45,7 +45,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 #implist label{flex:1;margin:4px 0}
 #implist button{width:34px;margin:0;padding:3px}
 #ihint,#shint,#imphint,#impinfo{margin:6px 0;color:var(--mute)}
-#bubble{position:fixed;transform:translate(-50%,calc(-100% - 12px));background:var(--snow);color:var(--night);padding:10px 34px 10px 12px;border-radius:10px;max-width:240px;white-space:pre-line;z-index:5}
+#bubble{position:fixed;transform:translate(-50%,calc(-100% - 12px));background:var(--snow);color:var(--night);padding:10px 34px 10px 12px;border-radius:10px;width:max-content;max-width:240px;white-space:pre-line;z-index:5}
 #bubble::after{content:"";position:absolute;left:50%;bottom:-8px;margin-left:-8px;border:8px solid transparent;border-bottom:0;border-top-color:var(--snow)}
 #bubble button{position:absolute;right:4px;top:4px;width:26px;margin:0;padding:0;border:0;background:none;color:inherit}
 #gps{position:fixed;top:10px;right:10px;z-index:4;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
@@ -114,7 +114,7 @@ aside{z-index:5;touch-action:pan-y;overscroll-behavior:contain}
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
-<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v29</small></summary>
+<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v30</small></summary>
 <progress id="bar" max="1" hidden></progress>
 <p id="status" role="status">If this message stays, the app isn’t running. Open the downloaded file in Chrome, Edge, Firefox or Safari on a computer.</p>
 <label for="street">Street in Norway (add “, town” to narrow)</label>
@@ -292,6 +292,169 @@ function setTimes(t,calls){
   }
 }
 const viewBox_=pad=>{const a=toLL(-box.w/2,-box.h/2), b=toLL(box.w/2,box.h/2);return{s:Math.min(a.lat,b.lat)-pad,n:Math.max(a.lat,b.lat)+pad,w:Math.min(a.lon,b.lon)-pad*2,e:Math.max(a.lon,b.lon)+pad*2}};
+// ---- Rail vehicles stay on the tracks: their routes are found again in OpenStreetMap's railway lines
+const RAILS={rail:/^(rail|narrow_gauge)$/,tram:/^(tram|light_rail)$/,metro:/^(subway|light_rail)$/};
+let railNets={of:null};
+function railNet(mode){
+  if(!RAILS[mode]||!data)return null;
+  if(railNets.of!==data.osm)railNets={of:data.osm};
+  if(railNets[mode]!==undefined)return railNets[mode];
+  const nodes=[],ids=new Map(),grid=new Map();
+  const node=(p,key)=>{
+    let i=key&&ids.get(key);if(i!==undefined&&i!==null&&i!=='')return i;
+    i=nodes.length;nodes.push({lat:p.lat,lon:p.lon,adj:[]});if(key)ids.set(key,i);
+    const c=Math.round(p.lat*1000)+','+Math.round(p.lon*500);if(!grid.has(c))grid.set(c,[]);grid.get(c).push(i);return i;
+  };
+  const vertex=p=>node(p,p.lat.toFixed(6)+','+p.lon.toFixed(6));
+  for(const e of data.osm){
+    if(!e.geometry||!RAILS[mode].test(e.tags?.railway||''))continue;
+    for(let k=1;k<e.geometry.length;k++){
+      const a=e.geometry[k-1],b=e.geometry[k],n=Math.ceil(metres(a,b)/10)||1;let prev=vertex(a);
+      for(let j=1;j<=n;j++){
+        const cur=j===n?vertex(b):node({lat:a.lat+(b.lat-a.lat)*j/n,lon:a.lon+(b.lon-a.lon)*j/n});
+        if(cur!==prev){nodes[prev].adj.push(cur);nodes[cur].adj.push(prev)}
+        prev=cur;
+      }
+    }
+  }
+  return railNets[mode]=nodes.length?{nodes,grid}:null;
+}
+function railNear(net,p,reach){
+  let best=reach,hit=-1;const r=Math.ceil(reach/100),a=Math.round(p.lat*1000),b=Math.round(p.lon*500);
+  for(let i=-r;i<=r;i++)for(let j=-r;j<=r;j++)for(const n of net.grid.get((a+i)+','+(b+j))||[]){const d=metres(p,net.nodes[n]);if(d<best){best=d;hit=n}}
+  return hit;
+}
+// how straight it is to go a → b → c: 1 is dead ahead
+function straight(a,b,c){
+  const k=Math.cos(b.lat*Math.PI/180), x=(b.lon-a.lon)*k,y=b.lat-a.lat,u=(c.lon-b.lon)*k,v=c.lat-b.lat;
+  return(x*u+y*v)/(Math.hypot(x,y)*Math.hypot(u,v)||1);
+}
+// shortest way along the tracks, without the sharp turns a train can't make
+// the nearest few places to join the network, one for each track within reach
+function railSpots(net,p,reach){
+  const out=[];
+  for(let k=0;k<6;k++){
+    let best=reach,hit=-1;const r=Math.ceil(reach/100),a=Math.round(p.lat*1000),b=Math.round(p.lon*500);
+    for(let i=-r;i<=r;i++)for(let j=-r;j<=r;j++)for(const n of net.grid.get((a+i)+','+(b+j))||[]){const d=metres(p,net.nodes[n]);if(d<best&&out.every(o=>metres(net.nodes[o],net.nodes[n])>9)){best=d;hit=n}}
+    if(hit<0)break;out.push(hit);
+  }
+  return out;
+}
+// from a to b along the tracks: the nearest tracks first, then others, and as a last resort with a reversal
+function railBetween(net,a,b,limit){
+  const x=railSpots(net,a.p,a.reach), y=railSpots(net,b.p,b.reach);if(!x.length||!y.length)return null;
+  const pairs=[[x[0],y[0]],...y.slice(1).map(n=>[x[0],n]),...x.slice(1).map(n=>[n,y[0]])];
+  for(const sharp of [false,true])for(const [m,n] of pairs){const way=railRoute(net,m,n,limit,sharp);if(way)return way}
+  return null;
+}
+function railRoute(net,from,to,limit,sharp){
+  const N=net.nodes, count=N.length, heap=[[0,from,-1]], best=new Map([[from-count,0]]), back=new Map();
+  const push=v=>{let i=heap.push(v)-1;while(i){const p=(i-1)>>1;if(heap[p][0]<=v[0])break;heap[i]=heap[p];i=p}heap[i]=v};
+  const pop=()=>{const top=heap[0],v=heap.pop();if(heap.length){let i=0;for(;;){let c=i*2+1;if(c>=heap.length)break;if(c+1<heap.length&&heap[c+1][0]<heap[c][0])c++;if(heap[c][0]>=v[0])break;heap[i]=heap[c];i=c}heap[i]=v}return top};
+  while(heap.length){
+    const [cost,at,prev]=pop(), key=(prev+1)*count+at-count;
+    if(cost>best.get(key))continue;
+    if(at===to){const out=[];let k=key;while(k!==undefined){out.push(N[((k+count)%count)]);k=back.get(k)}return out.reverse()}
+    for(const n of N[at].adj){
+      if(n===prev||(!sharp&&prev>=0&&straight(N[prev],N[at],N[n])<.35))continue;
+      const c=cost+metres(N[at],N[n]), k=(at+1)*count+n-count;
+      if(c<=limit&&c<(best.get(k)??Infinity)){best.set(k,c);back.set(k,key);push([c,n,at])}
+    }
+  }
+  return null;
+}
+// the route a trip is drawn along: its own line, replaced by track wherever that is known
+function buildPath(t){
+  const raw={path:t.orig,cum:[0]};for(let i=1;i<t.orig.length;i++)raw.cum.push(raw.cum[i-1]+metres(t.orig[i-1],t.orig[i]));
+  const net=box&&railNet(t.mode);let path=t.orig;
+  if(net){
+    const marks=[];let from=0;
+    for(const c of t.calls){if(!c.quay?.latitude)continue;const p={lat:c.quay.latitude,lon:c.quay.longitude};from=alongPath(raw,p,from).s;marks.push({s:from,p,stop:true,reach:80})}
+    // where the line runs into the model and out of it again
+    let was=false,last=null;
+    for(let d=0;d<=raw.cum[raw.cum.length-1];d+=40){
+      const p=pointAt(raw,d), q=local(p.lat,p.lon), in_=inside(q);
+      if(in_!==was&&d>0)marks.push({s:in_?d:d-40,p:in_?p:last,reach:250});
+      was=in_;last=p;
+    }
+    marks.sort((a,b)=>a.s-b.s);
+    path=[];let done=0;
+    const own=to=>{for(let i=0;i<t.orig.length;i++)if(raw.cum[i]>=done&&raw.cum[i]<to)path.push(t.orig[i])};
+    for(let i=1;i<marks.length;i++){
+      const a=marks[i-1],b=marks[i];
+      if(!inside(local(a.p.lat,a.p.lon))||!inside(local(b.p.lat,b.p.lon)))continue;
+      const way=railBetween(net,a,b,metres(a.p,b.p)*1.8+400);if(!way)continue;
+      if(a.s>=done)own(a.s);
+      for(const n of way)path.push(n);
+      done=b.s+1;
+    }
+    own(Infinity);
+    if(path.length<2)path=t.orig;
+  }
+  t.path=path;t.cum=[0];for(let i=1;i<path.length;i++)t.cum.push(t.cum[i-1]+metres(path[i-1],path[i]));
+  t.built=data?.osm;t.s=null;setTimes(t,t.calls);
+}
+// a short piece of track under a vehicle that has a position but no known route
+function railUnder(mode,p,bearing,len){
+  const net=railNet(mode);if(!net)return null;
+  const n=railNear(net,p,40);if(n<0)return null;
+  const N=net.nodes, r=bearing*Math.PI/180;
+  const walk=sign=>{
+    const toward={lat:N[n].lat+sign*Math.cos(r)*1e-4,lon:N[n].lon+sign*Math.sin(r)*1e-4/Math.cos(N[n].lat*Math.PI/180)};
+    const pick=(a,b,list)=>list.reduce((m,c)=>m<0||straight(a,b,N[c])>straight(a,b,N[m])?c:m,-1);
+    const behind={lat:2*N[n].lat-toward.lat,lon:2*N[n].lon-toward.lon};
+    let prev=n,cur=pick(behind,N[n],N[n].adj),gone=0;const out=[];
+    while(cur>=0&&gone<len){
+      if(straight(behind,N[n],N[cur])<0&&!out.length)break;
+      out.push(N[cur]);gone+=metres(N[prev],N[cur]);
+      const nx=pick(N[prev],N[cur],N[cur].adj.filter(c=>c!==prev));prev=cur;cur=nx;
+    }
+    return out;
+  };
+  const tail=walk(-1), path=tail.reverse().concat(N[n],walk(1));
+  if(path.length<2)return null;
+  const cum=[0];for(let i=1;i<path.length;i++)cum.push(cum[i-1]+metres(path[i-1],path[i]));
+  return{path,cum,mid:cum[tail.length]};
+}
+// ---- Tapping a vehicle tells what it is
+const KIND={bus:'Bus',coach:'Coach',tram:'Tram',metro:'T-bane',rail:'Train',water:'Ferry'};
+const clock_=ms=>new Date(ms).toLocaleTimeString('nb-NO',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Oslo'});
+function liveInfo(t){
+  const now=Date.now(), rows=[];
+  const next=t.free?null:t.calls.find(c=>Date.parse(c.expectedDepartureTime)>now);
+  const dest=t.free?t.dest:(next||t.calls[t.calls.length-1])?.destinationDisplay?.frontText;
+  rows.push((KIND[t.mode]||'Vehicle')+(t.code?' '+t.code:'')+(dest?' to '+dest:''));
+  if(t.name)rows.push(t.name);
+  if(next){
+    const at=Date.parse(next.expectedArrivalTime), leaves=Date.parse(next.expectedDepartureTime);
+    rows.push((at>now?'Next stop: ':'At: ')+(next.quay?.name||'stop')+(next.quay?.publicCode?', platform '+next.quay.publicCode:''));
+    rows.push((at>now?'Arrives '+clock_(at):'Leaves '+clock_(leaves)));
+    if(next.realtime){const late=Math.round((leaves-Date.parse(next.aimedDepartureTime))/60000);rows.push(late>0?late+' min late':late<0?-late+' min early':'On time')}
+    else rows.push('No live times, timetable only');
+  }else if(t.free&&Number.isFinite(t.delay)){const late=Math.round(t.delay/60);if(late)rows.push(Math.abs(late)+' min '+(late>0?'late':'early'))}
+  const fixed=t.free?t.when:t.gps;
+  rows.push(fixed&&now-fixed<120000?'Position: GPS, '+Math.max(0,Math.round((now-fixed)/1000))+' s ago':'Position: estimated from the timetable');
+  return rows.join('\n');
+}
+function showVehicle(){
+  const t=live.trips.get(live.pick), car=live.cars.get(live.pick);
+  if(!t||!car){closeBubble();return}
+  const part=car.parts.find(p=>p.visible);if(!part)return;
+  anchor=part.position.clone();anchor.y+=4;
+  const box_=bubble.querySelector('div'), text=liveInfo(t);if(box_.textContent!==text)box_.textContent=text;
+}
+function pickVehicle(x,y){
+  let best=34,hit=null;const v=new THREE.Vector3();
+  for(const [k,car] of live.cars)car.parts.forEach((part,i)=>{
+    if(!part.visible)return;
+    for(const lift of i?[2]:[2,car.top]){ // the body, and the number sign above the first car
+      v.copy(part.position);v.y+=lift;v.project(camera);if(v.z>1)continue;
+      const d=Math.hypot((v.x+1)*innerWidth/2-x,(1-v.y)*innerHeight/2-y);if(d<best){best=d;hit=k}
+    }
+  });
+  if(!hit)return false;
+  pickRun++;live.pick=hit;showVehicle();return true;
+}
 // Departures at the stops in and around the model, and the routes they follow
 async function liveTimetable(){
   if(!live.on||document.hidden||!box||live.busy)return;
@@ -305,7 +468,7 @@ async function liveTimetable(){
     const list=[...ids].slice(0,48).filter(([id])=>!(now-live.trips.get(id)?.read<90000));
     for(let i=0;i<list.length;i+=8){
       const part=list.slice(i,i+8);
-      const q=part.map(([id,date],k)=>`t${k}:serviceJourney(id:${JSON.stringify(id)}){id line{publicCode transportMode} ${live.trips.has(id)?'':'pointsOnLink{points}'} estimatedCalls(date:"${date}"){expectedArrivalTime expectedDepartureTime quay{latitude longitude}}}`).join(' ');
+      const q=part.map(([id,date],k)=>`t${k}:serviceJourney(id:${JSON.stringify(id)}){id line{publicCode transportMode name} ${live.trips.has(id)?'':'pointsOnLink{points}'} estimatedCalls(date:"${date}"){realtime aimedDepartureTime expectedArrivalTime expectedDepartureTime destinationDisplay{frontText} quay{name publicCode latitude longitude}}}`).join(' ');
       const got=await gql(JP,'{'+q+'}');
       if(!live.on)return;
       for(const j of Object.values(got)){
@@ -313,11 +476,10 @@ async function liveTimetable(){
         let t=live.trips.get(j.id);
         if(!t){
           if(!j.pointsOnLink?.points)continue;
-          const path=decodeLine(j.pointsOnLink.points);if(path.length<2)continue;
-          const cum=[0];for(let n=1;n<path.length;n++)cum.push(cum[n-1]+metres(path[n-1],path[n]));
-          t={path,cum,mode:j.line?.transportMode||'bus',code:j.line?.publicCode||'',fix:0,s:null,times:[]};live.trips.set(j.id,t);
+          const orig=decodeLine(j.pointsOnLink.points);if(orig.length<2)continue;
+          t={orig,mode:j.line?.transportMode||'bus',code:j.line?.publicCode||'',name:j.line?.name||'',fix:0,s:null,times:[],calls:[]};live.trips.set(j.id,t);
         }
-        t.seen=t.read=now;setTimes(t,j.estimatedCalls||[]);
+        t.seen=t.read=now;t.calls=j.estimatedCalls||[];if(t.built===data?.osm&&t.path)setTimes(t,t.calls);else buildPath(t);
       }
     }
     for(const [id,t] of live.trips)if(now-t.seen>180000){liveDrop(id);live.trips.delete(id)}
@@ -329,7 +491,7 @@ async function liveGps(){
   if(!live.on||document.hidden||!box)return;
   const v=viewBox_(.004), bb=`{minLat:${v.s},minLon:${v.w},maxLat:${v.n},maxLon:${v.e}}`;
   try{
-    const d=await gql(VP,`{vehicles(boundingBox:${bb}){vehicleId lastUpdated bearing ${live.sj?'mode serviceJourney{id} ':''}line{publicCode} location{latitude longitude}}}`);
+    const d=await gql(VP,`{vehicles(boundingBox:${bb}){vehicleId lastUpdated bearing ${live.sj?'mode serviceJourney{id} destinationName delay ':''}line{publicCode} location{latitude longitude}}}`);
     if(!live.on)return;
     const now=Date.now();
     for(const m of d.vehicles||[]){
@@ -346,7 +508,7 @@ async function liveGps(){
       if(x&&x.when===when){x.seen=now;continue}
       const moved=x?metres(x.p,p):0, speed=x?Math.min(25,moved/Math.max(1,(when-x.when)/1000)):5;
       const bearing=Number.isFinite(m.bearing)?m.bearing:moved>3?Math.atan2((p.lon-x.p.lon)*Math.cos(p.lat*Math.PI/180),p.lat-x.p.lat)*180/Math.PI:x?.bearing??0;
-      live.trips.set(key,{free:true,p,when,speed,bearing,seen:now,mode:String(m.mode||x?.mode||'bus').toLowerCase().replace('ferry','water'),code:m.line?.publicCode||'',s:null,shown:x?.shown||p});
+      live.trips.set(key,{free:true,p,when,speed,bearing,seen:now,mode:String(m.mode||x?.mode||'bus').toLowerCase().replace('ferry','water'),code:m.line?.publicCode||'',dest:m.destinationName||'',delay:m.delay,s:null,shown:x?.shown||p});
     }
   }catch(e){console.warn(e);if(live.sj)live.sj=false}
 }
@@ -380,7 +542,7 @@ function liveMake(mode,code){
   const [len,n,h,w,color,top]=LOOK[mode]||LOOK.bus, root=new THREE.Group(), parts=[];
   for(let i=0;i<n;i++){const c=liveCar(mode,h,w,len-.5,color,top,i===0,i===n-1);root.add(c);parts.push(c)}
   if(code){const sign=liveSign(code);sign.position.y=h+4;parts[0].add(sign)}
-  live.group.add(root);return{root,parts,len};
+  live.group.add(root);return{root,parts,len,top:h+4};
 }
 // railway tunnels in the model, so that trains underground are not drawn on the surface
 let liveTunnels={of:null,pts:[]};
@@ -390,6 +552,16 @@ function inTunnel(p){
   return liveTunnels.pts.some(q=>metres(p,q)<12);
 }
 function livePlace(car,i,head,tail,mode){
+  // a rail vehicle is only drawn on a track
+  const net=railNet(mode);
+  if(net){
+    const x=railNear(net,head,14),y=railNear(net,tail,14);
+    const span=metres(head,tail), ok=x>=0&&y>=0&&x!==y&&Math.abs(metres(net.nodes[x],net.nodes[y])-span)<span*.3;
+    const under=ok?null:railUnder(mode,{lat:(head.lat+tail.lat)/2,lon:(head.lon+tail.lon)/2},Math.atan2((head.lon-tail.lon)*Math.cos(head.lat*Math.PI/180),head.lat-tail.lat)*180/Math.PI,span);
+    if(ok){head=net.nodes[x];tail=net.nodes[y]}
+    else if(under){head=pointAt(under,under.mid+span/2);tail=pointAt(under,under.mid-span/2)}
+    else{car.parts[i].visible=false;return 0}
+  }
   const part=car.parts[i], a=local(head.lat,head.lon), b=local(tail.lat,tail.lon), x=(a.x+b.x)/2, z=(a.z+b.z)/2;
   part.visible=inside({x,z})&&!((mode==='metro'||mode==='rail')&&inTunnel({lat:(head.lat+tail.lat)/2,lon:(head.lon+tail.lon)/2}));
   if(!part.visible)return 0;
@@ -398,7 +570,7 @@ function livePlace(car,i,head,tail,mode){
 }
 function liveMove(){
   if(!live.on||!box||!data)return;
-  const now=Date.now();let count=0;
+  const now=Date.now();let count=0,rebuilt=0;
   for(const [k,t] of live.trips){
     let at;
     if(t.free){
@@ -406,6 +578,7 @@ function liveMove(){
       const m=t.speed*Math.min(age,60), r=t.bearing*Math.PI/180, goal={lat:t.p.lat+m*Math.cos(r)/111320,lon:t.p.lon+m*Math.sin(r)/(111320*Math.cos(t.p.lat*Math.PI/180))};
       t.shown={lat:t.shown.lat+(goal.lat-t.shown.lat)*.04,lon:t.shown.lon+(goal.lon-t.shown.lon)*.04};at=t.shown;
     }else{
+      if(t.built!==data.osm&&rebuilt<4){buildPath(t);rebuilt++}
       const plan=planned(t,now);if(plan===null){liveDrop(k);continue}
       const goal=plan+(now-t.gps<120000?t.fix:0);
       // glide towards the goal, never backing up for small corrections
@@ -415,9 +588,13 @@ function liveMove(){
     if(Math.abs(here.x)>box.w/2+120||Math.abs(here.z)>box.h/2+120){liveDrop(k);continue}
     let car=live.cars.get(k);if(!car){car=liveMake(t.mode,t.code);live.cars.set(k,car)}
     let seen=0;
+    const track=t.free?railUnder(t.mode,p,t.bearing,car.len*car.parts.length/2+10):null;
     car.parts.forEach((part,i)=>{
       let head,tail;
-      if(t.free){
+      if(track){
+        const front=track.mid+car.len*car.parts.length/2-i*car.len;
+        head=pointAt(track,front);tail=pointAt(track,front-car.len+.5);
+      }else if(t.free){
         const r=t.bearing*Math.PI/180, step=d=>({lat:p.lat+d*Math.cos(r)/111320,lon:p.lon+d*Math.sin(r)/(111320*Math.cos(p.lat*Math.PI/180))});
         head=step(car.len/2-i*car.len);tail=step(-car.len/2-i*car.len);
       }else{
@@ -429,6 +606,7 @@ function liveMove(){
     });
     count+=seen;
   }
+  if(live.pick)showVehicle();
   const text=count?count+' in view':live.note||'None in view';
   if($('transit').querySelector('small').textContent!==text)setCap('transit',text);
 }
@@ -440,7 +618,7 @@ function liveSet(on){
   if(on){
     setCap('transit','Looking…');live.busy=false;live.sj=true;liveTimetable().then(liveGps);
     live.timers=[setInterval(liveTimetable,30000),setInterval(liveGps,10000),setInterval(liveMove,60)];
-  }else{for(const k of [...live.cars.keys()])liveDrop(k);live.trips.clear();setCap('transit','Transit')}
+  }else{for(const k of [...live.cars.keys()])liveDrop(k);live.trips.clear();if(live.pick)closeBubble();setCap('transit','Transit')}
 }
 $('transit').onclick=()=>liveSet(!live.on);
 setTimeout(()=>{try{if(localStorage.getItem('transit'))liveSet(true)}catch(e){}});
@@ -1294,7 +1472,7 @@ const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 
 const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
 // Houses with a fixed colour. Their positions come from the national address register.
 const greens={pts:[],asked:false};
-const tag=t=>$('ver').textContent='v29'+(t?' · '+t:'');
+const tag=t=>$('ver').textContent='v30'+(t?' · '+t:'');
 function findGreens(){
   if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
   greens.asked=true;
@@ -2669,11 +2847,13 @@ $('wmspreset').onchange=async()=>{
 const importGroup=new THREE.Group();scene.add(importGroup);
 const bubble=$('bubble'), ray=new THREE.Raycaster();
 let anchor=null, down, pickRun=0;
-function closeBubble(){anchor=null;pickRun++;bubble.hidden=true}
+function closeBubble(){live.pick=null;anchor=null;pickRun++;bubble.hidden=true}
 function placeBubble(){
   if(!anchor)return;
   const v=anchor.clone().project(camera);
-  bubble.hidden=v.z>1;bubble.style.left=(v.x+1)*innerWidth/2+'px';bubble.style.top=(1-v.y)*innerHeight/2+'px';
+  bubble.hidden=v.z>1;// kept inside the screen, also when the thing it points at is near an edge
+  const half=bubble.offsetWidth/2+6;
+  bubble.style.left=Math.max(half,Math.min(innerWidth-half,(v.x+1)*innerWidth/2))+'px';bubble.style.top=Math.max(bubble.offsetHeight+20,(1-v.y)*innerHeight/2)+'px';
 }
 bubble.querySelector('button').onclick=closeBubble;
 function within(q,ring){
@@ -2687,6 +2867,8 @@ function within(q,ring){
 renderer.domElement.addEventListener('pointerdown',e=>down=[e.clientX,e.clientY]);
 renderer.domElement.addEventListener('pointerup',async e=>{
   if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>6)return;
+  if(live.on&&pickVehicle(e.clientX,e.clientY))return;
+  if(live.pick)closeBubble();
   if(!groups.buildings?.visible)return;
   ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},camera);
   const hit=ray.intersectObjects(groups.buildings.children)[0];
