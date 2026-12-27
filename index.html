@@ -57,6 +57,8 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 #gps .fab[aria-pressed=true]{border-color:var(--lamp)}#gps .fab[aria-pressed=true] small{color:var(--lamp)}
 .sec{margin-top:8px;border-top:1px solid #46557a;padding-top:8px}
 #mvpad button{flex:1}
+#gps{pointer-events:none}#gps>*{pointer-events:auto}
+aside{z-index:5;touch-action:pan-y;overscroll-behavior:contain}
 #gpsmsg,.gpsnote{max-width:240px;background:var(--snow);color:var(--night);padding:8px 10px;border-radius:10px;font-size:13px;white-space:pre-line}
 #destbox{width:min(290px,calc(100vw - 20px));background:var(--night);color:var(--snow);padding:10px;border-radius:12px;box-shadow:0 4px 14px #0008}
 #destbox input,#destbox select{width:100%;box-sizing:border-box;margin:0 0 6px}
@@ -112,7 +114,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
-<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v27</small></summary>
+<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v29</small></summary>
 <progress id="bar" max="1" hidden></progress>
 <p id="status" role="status">If this message stays, the app isn’t running. Open the downloaded file in Chrome, Edge, Firefox or Safari on a computer.</p>
 <label for="street">Street in Norway (add “, town” to narrow)</label>
@@ -195,7 +197,11 @@ scene.add(new THREE.HemisphereLight('#cfdcff','#4a4038',0.8));
 const sun=new THREE.DirectionalLight('#ffe2bd',0.6);sun.position.set(-300,250,200);scene.add(sun);
 function resize(){renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()}
 addEventListener('resize',resize);resize();
-renderer.setAnimationLoop(t=>{clockU.value=(t/1000)%3600;gpsFrame(t);farSync(t);controls.update();renderer.render(scene,camera);placeBubble()});
+// A large model can take all of the phone's power to draw. It stands still while the menu is being touched or scrolled, so that scrolling works
+let menuUntil=0;
+const navigating=()=>typeof gps==='object'&&gps.id!==null;
+for(const e of ['pointerdown','touchstart','touchmove','scroll','wheel'])document.querySelector('aside').addEventListener(e,()=>menuUntil=performance.now()+700,{passive:true,capture:true});
+renderer.setAnimationLoop(t=>{if(performance.now()<menuUntil&&!navigating())return;clockU.value=(t/1000)%3600;gpsFrame(t);farSync(t);controls.update();renderer.render(scene,camera);placeBubble()});
 
 const grid=new THREE.GridHelper(800,20,'#46557a','#2c3853');scene.add(grid);
 let world=new THREE.Group(), terrainMat, terrainMesh, solidMesh, box, data;
@@ -1288,7 +1294,7 @@ const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 
 const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
 // Houses with a fixed colour. Their positions come from the national address register.
 const greens={pts:[],asked:false};
-const tag=t=>$('ver').textContent='v27'+(t?' · '+t:'');
+const tag=t=>$('ver').textContent='v29'+(t?' · '+t:'');
 function findGreens(){
   if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
   greens.asked=true;
@@ -3883,7 +3889,25 @@ async function preload(run){
 }
 // the blue line: on the road where the model is detailed, on the low terrain elsewhere
 const glowU={uTime:{value:0},uRes:{value:new THREE.Vector2(1,1)}};
-function glowLine(P){
+// The track evened out to suit the zoom: points a few pixels apart, so that GPS jitter and tight kinks don't turn into spikes
+function smoothPath(P,step){
+  const cum=[0];for(let i=1;i<P.length;i++)cum.push(cum[i-1]+Math.hypot(P[i].x-P[i-1].x,P[i].z-P[i-1].z));
+  const total=cum[cum.length-1], fine=step/4, raw=[];
+  for(let s=0,k=1;;s+=fine){
+    const d=Math.min(s,total);while(k<P.length-1&&cum[k]<d)k++;
+    const a=P[k-1],b=P[k],t=(d-cum[k-1])/(cum[k]-cum[k-1]||1);
+    raw.push({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,z:a.z+(b.z-a.z)*t});
+    if(d>=total)break;
+  }
+  const average=(Q,r)=>Q.map((p,i)=>{
+    const n=Math.min(r,i,Q.length-1-i);let x=0,y=0,z=0;
+    for(let k=i-n;k<=i+n;k++){x+=Q[k].x;y+=Q[k].y;z+=Q[k].z}
+    return{x:x/(2*n+1),y:y/(2*n+1),z:z/(2*n+1)};
+  });
+  const even=average(average(raw,4),3);
+  return even.filter((p,i)=>i%2===0||i===even.length-1);
+}
+function glowGeometry(P){
   const pos=[],prev=[],next=[],side=[],along=[],idx=[];let s=0;
   P.forEach((p,i)=>{
     const a=P[Math.max(0,i-1)],b=P[Math.min(P.length-1,i+1)];
@@ -3893,6 +3917,13 @@ function glowLine(P){
   });
   const geo=new THREE.BufferGeometry(), put=(name,v,n)=>geo.setAttribute(name,new THREE.Float32BufferAttribute(v,n));
   put('position',pos,3);put('prev',prev,3);put('next',next,3);put('side',side,1);put('along',along,1);geo.setIndex(idx);
+  return geo;
+}
+// metres covered by about seven pixels where the camera is looking
+const glowStep=()=>Math.max(4,camera.position.distanceTo(controls.target)*2*Math.tan(25*Math.PI/180)/innerHeight*7);
+function glowLine(P){
+  let step=glowStep(), waiting=false, s=0;
+  for(let i=1;i<P.length;i++)s+=Math.hypot(P[i].x-P[i-1].x,P[i].z-P[i-1].z);
   const mat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,
     uniforms:{...glowU,uPulse:{value:Math.max(120,s/8)}},
     vertexShader:`attribute vec3 prev,next;attribute float side,along;uniform vec2 uRes;varying float vSide,vAlong;
@@ -3900,26 +3931,38 @@ function glowLine(P){
         mat4 m=projectionMatrix*modelViewMatrix;vec4 p=m*vec4(position,1.),a=m*vec4(prev,1.),b=m*vec4(next,1.);
         vec2 here=p.xy/p.w*uRes, from=a.w>0.?a.xy/a.w*uRes:here, to=b.w>0.?b.xy/b.w*uRes:here, d=to-from;
         d=length(d)>1e-4?normalize(d):vec2(1.,0.);
-        p.xy+=vec2(-d.y,d.x)*side*10./uRes*2.*p.w;
+        p.xy+=vec2(-d.y,d.x)*side*8./uRes*2.*p.w;
         vSide=side;vAlong=along;gl_Position=p;
       }`,
     fragmentShader:`uniform float uTime,uPulse;varying float vSide,vAlong;
       void main(){
-        float d=abs(vSide), core=1.-smoothstep(.11,.19,d), glow=pow(1.-d,2.4)*.65;
+        float d=abs(vSide), core=1.-smoothstep(.14,.24,d), glow=pow(1.-d,2.4)*.65;
         float run=fract(vAlong/uPulse-uTime*.22), spark=pow(run,14.);
         vec3 col=mix(vec3(1.,.16,.62),vec3(1.,.86,.95),core*(.45+.55*spark));
         gl_FragColor=vec4(col,clamp(core+glow*(1.+1.6*spark),0.,1.));
       }`});
-  const mesh=new THREE.Mesh(geo,mat);
+  const mesh=new THREE.Mesh(glowGeometry(smoothPath(P,step)),mat);
   mesh.onBeforeRender=()=>{
     glowU.uTime.value=performance.now()/1000%1000;glowU.uRes.value.set(innerWidth,innerHeight);
     // seen from far off, the track is not allowed to disappear behind hills and houses
     mat.depthTest=camera.position.distanceTo(controls.target)<450;
+    // zoomed far enough in or out: even the line out afresh
+    const want=glowStep();
+    if(!waiting&&(want>step*1.3||want<step/1.3)){
+      waiting=true;setTimeout(()=>{waiting=false;if(far.line!==mesh)return;step=want;const old=mesh.geometry;mesh.geometry=glowGeometry(smoothPath(P,step));old.dispose()});
+    }
   };
   return mesh;
 }
+let dot_=null;
+function dotTexture(){
+  if(dot_)return dot_;
+  const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d');
+  g.beginPath();g.arc(32,32,24,0,7);g.fillStyle='#ff2fa0';g.fill();g.lineWidth=9;g.strokeStyle='#fff';g.stroke();
+  return dot_=new THREE.CanvasTexture(c);
+}
 function drawRoute(){
-  for(const k of ['line','flag'])if(far[k]){scene.remove(far[k]);far[k].geometry.dispose();far[k].material.dispose();far[k]=null}
+  for(const k of ['line','flag'])if(far[k]){scene.remove(far[k]);if(!far[k].isSprite)far[k].geometry.dispose();far[k].material.dispose();far[k]=null}
   if(!route)return;
   const P=route.pts, V=[];let prev=null,lastY=null;
   const snapY=q=>{
@@ -3952,8 +3995,12 @@ function drawRoute(){
   far.line=route.gpx?glowLine(path):new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:'#2f9bff',side:THREE.DoubleSide,transparent:true,opacity:.7,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-4,polygonOffsetUnits:-4}));
   far.line.renderOrder=2;far.line.frustumCulled=false;scene.add(far.line);
   const end=point(route.to.lat,route.to.lon);
+  if(route.gpx){
+    far.flag=new THREE.Sprite(new THREE.SpriteMaterial({map:dotTexture(),depthTest:false,sizeAttenuation:false,transparent:true}));
+    far.flag.scale.set(.014,.014,1);far.flag.position.set(end.x,end.y+1,end.z);far.flag.renderOrder=10;scene.add(far.flag);return;
+  }
   far.flag=new THREE.Mesh(new THREE.ConeGeometry(5,16,4),new THREE.MeshBasicMaterial({color:'#2fd07a',depthTest:false,transparent:true}));
-  far.flag.rotation.x=Math.PI;if(route.gpx){far.flag.material.color.set('#ff5cb8');far.flag.onBeforeRender=()=>{};far.flag.scale.setScalar(Math.max(.35,camera.position.distanceTo(controls.target)/900))}far.flag.position.set(end.x,end.y+12,end.z);far.flag.renderOrder=10;scene.add(far.flag);
+  far.flag.rotation.x=Math.PI;far.flag.position.set(end.x,end.y+12,end.z);far.flag.renderOrder=10;scene.add(far.flag);
 }
 // the low-detail layer lives in map coordinates, so it moves when a new detailed area takes over
 // the nearest place on the corridor road, for when there is no detailed model under the car
