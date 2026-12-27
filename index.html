@@ -103,13 +103,13 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <p id="imphint"></p>
 <div class="row"><button id="impcancel">Cancel</button><button id="impfit" hidden>Load area here</button><button id="impgo" style="background:var(--lamp);color:#1b1405;font-weight:700;border:0">Import</button></div>
 </div></div>
-<div id="gps"><button id="mv13" hidden>✥ Move house 13</button><div id="mvpad" hidden><button data-e="-1" data-n="0">← W</button><button data-e="0" data-n="1">↑ N</button><button data-e="0" data-n="-1">↓ S</button><button data-e="1" data-n="0">E →</button></div><button id="used" title="Map data downloaded. Tap to reset">⬇ 0 kB</button><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button>
+<div id="gps"><button id="transit" aria-pressed="false">🚌 Buses &amp; trains</button><button id="mv13" hidden>✥ Move house 13</button><div id="mvpad" hidden><button data-e="-1" data-n="0">← W</button><button data-e="0" data-n="1">↑ N</button><button data-e="0" data-n="-1">↓ S</button><button data-e="1" data-n="0">E →</button></div><button id="used" title="Map data downloaded. Tap to reset">⬇ 0 kB</button><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button>
 <select id="detail" aria-label="Map while following"><option value="full">Full detail</option><option value="saver">Data saver</option><option value="off">No detailed map</option></select><button id="destbtn">🏁 Destination</button>
 <div id="destbox" hidden><input id="dest" type="search" placeholder="Address or street" autocomplete="off" aria-label="Destination address"><div id="desthits"></div>
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
-<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v23</small></summary>
+<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v25</small></summary>
 <progress id="bar" max="1" hidden></progress>
 <p id="status" role="status">If this message stays, the app isn’t running. Open the downloaded file in Chrome, Edge, Firefox or Safari on a computer.</p>
 <label for="street">Street in Norway (add “, town” to narrow)</label>
@@ -217,6 +217,214 @@ window.fetch=async(...a)=>{
   }
   return r;
 };
+// Public transport from Entur. Each departure nearby is moved along its real route by the timetable (with delays),
+// so it moves without a break and stands still at stops. A GPS report from the vehicle corrects that guess.
+const live={on:false,timers:[],cars:new Map(),trips:new Map(),group:null,sj:true,busy:false,note:''};
+// length of each car, how many, height, width, body colour, roof colour
+const LOOK={bus:[12,1,3,2.55,'#c8102e','#e8e8e8'],coach:[13,1,3.3,2.55,'#3d7a46','#d8d8d8'],tram:[10,3,3.2,2.6,'#1667b1','#dfe6ee'],
+  metro:[18,3,3.3,3.1,'#f2f2f0','#c8102e'],rail:[24,4,3.8,3.2,'#1f5c4a','#b9bec4'],water:[28,1,4,7,'#f4f4f2','#2a5d8f']};
+const gql=async(url,query)=>{
+  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','ET-Client-Name':'marcus1987fl-streetin3d'},body:JSON.stringify({query})});
+  const d=await r.json();if(!r.ok||d.errors||!d.data)throw new Error(d.errors?d.errors[0].message:r.status);return d.data;
+};
+const JP='https://api.entur.io/journey-planner/v3/graphql', VP='https://api.entur.io/realtime/v2/vehicles/graphql';
+function decodeLine(str){
+  const out=[];let i=0,lat=0,lon=0;
+  const next=()=>{let b,sh=0,r=0;do{b=str.charCodeAt(i++)-63;r|=(b&31)<<sh;sh+=5}while(b>=32);return r&1?~(r>>1):r>>1};
+  while(i<str.length){lat+=next();lon+=next();out.push({lat:lat/1e5,lon:lon/1e5})}
+  return out;
+}
+// nearest distance along a path, looking no earlier than `from`
+function alongPath(t,p,from=0){
+  let best=Infinity,at=from;
+  const kx=111320*Math.cos(p.lat*Math.PI/180), ky=111320;
+  for(let i=0;i<t.path.length-1;i++){
+    if(t.cum[i+1]<from)continue;
+    const a=t.path[i],b=t.path[i+1],ax=(a.lon-p.lon)*kx,ay=(a.lat-p.lat)*ky,dx=(b.lon-a.lon)*kx,dy=(b.lat-a.lat)*ky;
+    const f=Math.max(0,Math.min(1,-(ax*dx+ay*dy)/(dx*dx+dy*dy||1))), d=Math.hypot(ax+dx*f,ay+dy*f);
+    if(d<best){best=d;at=t.cum[i]+f*(t.cum[i+1]-t.cum[i])}
+    if(best<20&&d>best+150)break;
+  }
+  return{s:Math.max(from,at),d:best};
+}
+function pointAt(t,s_){
+  const c=t.cum;let lo=0,hi=c.length-1;s_=Math.max(0,Math.min(c[hi],s_));
+  while(hi-lo>1){const m=(lo+hi)>>1;if(c[m]<=s_)lo=m;else hi=m}
+  const a=t.path[lo],b=t.path[hi],f=(s_-c[lo])/(c[hi]-c[lo]||1);
+  return{lat:a.lat+(b.lat-a.lat)*f,lon:a.lon+(b.lon-a.lon)*f};
+}
+// where the timetable puts it: easing out of one stop and into the next
+function planned(t,now){
+  const k=t.times;if(!k.length||now<k[0][0]-60000||now>k[k.length-1][0]+30000)return null;
+  if(now<=k[0][0])return k[0][1];
+  for(let i=1;i<k.length;i++)if(now<=k[i][0]){
+    let f=(now-k[i-1][0])/(k[i][0]-k[i-1][0]||1);f=f*f*(3-2*f)*.6+f*.4;
+    return k[i-1][1]+(k[i][1]-k[i-1][1])*f;
+  }
+  return k[k.length-1][1];
+}
+function setTimes(t,calls){
+  let from=0,last=0;t.times=[];
+  for(const c of calls){
+    if(!c.quay||!c.quay.latitude)continue;
+    const at=alongPath(t,{lat:c.quay.latitude,lon:c.quay.longitude},from).s;from=at;
+    const arr=Math.max(last,Date.parse(c.expectedArrivalTime)), dep=Math.max(arr+8000,Date.parse(c.expectedDepartureTime));last=dep;
+    if(Number.isFinite(arr))t.times.push([arr,at],[dep,at]);
+  }
+}
+const viewBox_=pad=>{const a=toLL(-box.w/2,-box.h/2), b=toLL(box.w/2,box.h/2);return{s:Math.min(a.lat,b.lat)-pad,n:Math.max(a.lat,b.lat)+pad,w:Math.min(a.lon,b.lon)-pad*2,e:Math.max(a.lon,b.lon)+pad*2}};
+// Departures at the stops in and around the model, and the routes they follow
+async function liveTimetable(){
+  if(!live.on||document.hidden||!box||live.busy)return;
+  live.busy=true;
+  try{
+    const v=viewBox_(.008), now=Date.now();
+    const d=await gql(JP,`{stopPlacesByBbox(minimumLatitude:${v.s},minimumLongitude:${v.w},maximumLatitude:${v.n},maximumLongitude:${v.e}){estimatedCalls(numberOfDepartures:12,startTime:"${new Date(now-240000).toISOString()}",timeRange:720){date serviceJourney{id}}}}`);
+    const ids=new Map();
+    for(const sp of d.stopPlacesByBbox||[])for(const c of sp.estimatedCalls||[])if(c.serviceJourney)ids.set(c.serviceJourney.id,c.date);
+    for(const id of ids.keys()){const t=live.trips.get(id);if(t)t.seen=now}
+    const list=[...ids].slice(0,48).filter(([id])=>!(now-live.trips.get(id)?.read<90000));
+    for(let i=0;i<list.length;i+=8){
+      const part=list.slice(i,i+8);
+      const q=part.map(([id,date],k)=>`t${k}:serviceJourney(id:${JSON.stringify(id)}){id line{publicCode transportMode} ${live.trips.has(id)?'':'pointsOnLink{points}'} estimatedCalls(date:"${date}"){expectedArrivalTime expectedDepartureTime quay{latitude longitude}}}`).join(' ');
+      const got=await gql(JP,'{'+q+'}');
+      if(!live.on)return;
+      for(const j of Object.values(got)){
+        if(!j)continue;
+        let t=live.trips.get(j.id);
+        if(!t){
+          if(!j.pointsOnLink?.points)continue;
+          const path=decodeLine(j.pointsOnLink.points);if(path.length<2)continue;
+          const cum=[0];for(let n=1;n<path.length;n++)cum.push(cum[n-1]+metres(path[n-1],path[n]));
+          t={path,cum,mode:j.line?.transportMode||'bus',code:j.line?.publicCode||'',fix:0,s:null,times:[]};live.trips.set(j.id,t);
+        }
+        t.seen=t.read=now;setTimes(t,j.estimatedCalls||[]);
+      }
+    }
+    for(const [id,t] of live.trips)if(now-t.seen>180000){liveDrop(id);live.trips.delete(id)}
+    live.note='';
+  }catch(e){console.warn(e);live.note='No timetable'}
+  live.busy=false;liveMove();
+}
+async function liveGps(){
+  if(!live.on||document.hidden||!box)return;
+  const v=viewBox_(.004), bb=`{minLat:${v.s},minLon:${v.w},maxLat:${v.n},maxLon:${v.e}}`;
+  try{
+    const d=await gql(VP,`{vehicles(boundingBox:${bb}){vehicleId lastUpdated bearing ${live.sj?'mode serviceJourney{id} ':''}line{publicCode} location{latitude longitude}}}`);
+    if(!live.on)return;
+    const now=Date.now();
+    for(const m of d.vehicles||[]){
+      const when=Date.parse(m.lastUpdated);if(!m.location||now-when>120000)continue;
+      const p={lat:m.location.latitude,lon:m.location.longitude}, id=m.serviceJourney?.id, t=id&&live.trips.get(id);
+      if(t){ // correct the timetable's guess by the difference at the moment of the report
+        const on=alongPath(t,p,Math.max(0,(planned(t,when)??0)-1500)), plan=planned(t,when);
+        if(on.d<60&&plan!==null){t.fix=Math.max(-1500,Math.min(1500,on.s-plan));t.gps=now}
+        liveDrop('v:'+m.vehicleId);live.trips.delete('v:'+m.vehicleId);
+        continue;
+      }
+      // no route known for this one: carry on in the same direction at the speed it last showed
+      const key='v:'+m.vehicleId;let x=live.trips.get(key);
+      if(x&&x.when===when){x.seen=now;continue}
+      const moved=x?metres(x.p,p):0, speed=x?Math.min(25,moved/Math.max(1,(when-x.when)/1000)):5;
+      const bearing=Number.isFinite(m.bearing)?m.bearing:moved>3?Math.atan2((p.lon-x.p.lon)*Math.cos(p.lat*Math.PI/180),p.lat-x.p.lat)*180/Math.PI:x?.bearing??0;
+      live.trips.set(key,{free:true,p,when,speed,bearing,seen:now,mode:String(m.mode||x?.mode||'bus').toLowerCase().replace('ferry','water'),code:m.line?.publicCode||'',s:null,shown:x?.shown||p});
+    }
+  }catch(e){console.warn(e);if(live.sj)live.sj=false}
+}
+function liveSign(text){
+  const c=document.createElement('canvas');c.width=128;c.height=64;const g=c.getContext('2d');
+  g.fillStyle='#fff';g.fillRect(4,4,120,56);g.strokeStyle='#161d33';g.lineWidth=6;g.strokeRect(4,4,120,56);
+  g.fillStyle='#161d33';g.font='bold 38px sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(text,64,34,108);
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),depthTest:false,sizeAttenuation:false}));sp.scale.set(.055,.028,1);return sp;
+}
+function liveDrop(k){
+  const v=live.cars.get(k);if(!v)return;
+  live.group.remove(v.root);
+  v.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();o.material?.map?.dispose();o.material?.dispose()});live.cars.delete(k);
+}
+// one car: body, roof, a band of windows, doors, wheels and lights. Its front is towards +z.
+function liveCar(mode,h,w,len,color,top,first,last){
+  const g=new THREE.Group(), mat=c=>new THREE.MeshLambertMaterial({color:c});
+  const box_=(x,y,z,dx,dy,dz,c)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(dx,dy,dz),mat(c));m.position.set(x,y,z);g.add(m)};
+  if(mode==='water'){box_(0,1,0,w,1.8,len,color);box_(0,2.7,-len*.1,w*.7,1.8,len*.5,color);box_(0,.3,0,w+.1,.5,len,top);return g}
+  const base=.55;
+  box_(0,base+(h-base)/2,0,w,h-base,len,color);
+  box_(0,h+.08,0,w*.86,.18,len*.94,top);
+  box_(0,base+(h-base)*.68,0,w+.04,(h-base)*.34,len-.9,'#1d2a3a');
+  for(const z of [-len*.3,len*.12,len*.38])box_(0,base+(h-base)*.4,z,w+.07,(h-base)*.78,1.1,mode==='metro'?'#c8102e':'#2b3442');
+  for(const z of [-len*.33,len*.33])box_(0,.45,z,w+.1,.8,.95,'#15171b');
+  if(first){box_(0,base+(h-base)*.62,len/2+.02,w*.86,(h-base)*.45,.06,'#1d2a3a');for(const x of [-w*.32,w*.32])box_(x,base+.35,len/2+.04,.32,.18,.06,'#fff6c8')}
+  if(last)for(const x of [-w*.32,w*.32])box_(x,base+.35,-len/2-.04,.28,.18,.06,'#ff3b30');
+  return g;
+}
+function liveMake(mode,code){
+  const [len,n,h,w,color,top]=LOOK[mode]||LOOK.bus, root=new THREE.Group(), parts=[];
+  for(let i=0;i<n;i++){const c=liveCar(mode,h,w,len-.5,color,top,i===0,i===n-1);root.add(c);parts.push(c)}
+  if(code){const sign=liveSign(code);sign.position.y=h+4;parts[0].add(sign)}
+  live.group.add(root);return{root,parts,len};
+}
+// railway tunnels in the model, so that trains underground are not drawn on the surface
+let liveTunnels={of:null,pts:[]};
+function inTunnel(p){
+  if(liveTunnels.of!==data.osm)liveTunnels={of:data.osm,pts:data.osm.filter(e=>e.tags&&e.tags.railway&&e.tags.tunnel&&e.tags.tunnel!=='no'&&e.geometry).flatMap(e=>e.geometry.flatMap((a,i,g)=>{
+    const b=g[i+1];if(!b)return[];const n=Math.ceil(metres(a,b)/10)||1;return Array.from({length:n},(_,k)=>({lat:a.lat+(b.lat-a.lat)*k/n,lon:a.lon+(b.lon-a.lon)*k/n}))}))};
+  return liveTunnels.pts.some(q=>metres(p,q)<12);
+}
+function livePlace(car,i,head,tail,mode){
+  const part=car.parts[i], a=local(head.lat,head.lon), b=local(tail.lat,tail.lon), x=(a.x+b.x)/2, z=(a.z+b.z)/2;
+  part.visible=inside({x,z})&&!((mode==='metro'||mode==='rail')&&inTunnel({lat:(head.lat+tail.lat)/2,lon:(head.lon+tail.lon)/2}));
+  if(!part.visible)return 0;
+  part.position.set(x,ground(x,z)+.15,z);part.rotation.y=Math.atan2(a.x-b.x,a.z-b.z);
+  return 1;
+}
+function liveMove(){
+  if(!live.on||!box||!data)return;
+  const now=Date.now();let count=0;
+  for(const [k,t] of live.trips){
+    let at;
+    if(t.free){
+      const age=(now-t.when)/1000;if(age>120){liveDrop(k);live.trips.delete(k);continue}
+      const m=t.speed*Math.min(age,60), r=t.bearing*Math.PI/180, goal={lat:t.p.lat+m*Math.cos(r)/111320,lon:t.p.lon+m*Math.sin(r)/(111320*Math.cos(t.p.lat*Math.PI/180))};
+      t.shown={lat:t.shown.lat+(goal.lat-t.shown.lat)*.04,lon:t.shown.lon+(goal.lon-t.shown.lon)*.04};at=t.shown;
+    }else{
+      const plan=planned(t,now);if(plan===null){liveDrop(k);continue}
+      const goal=plan+(now-t.gps<120000?t.fix:0);
+      // glide towards the goal, never backing up for small corrections
+      if(t.s===null||Math.abs(goal-t.s)>800)t.s=goal;else if(goal>t.s)t.s+=Math.min(goal-t.s,(goal-t.s)*.06+.3);
+    }
+    const p=t.free?at:pointAt(t,t.s), here=local(p.lat,p.lon);
+    if(Math.abs(here.x)>box.w/2+120||Math.abs(here.z)>box.h/2+120){liveDrop(k);continue}
+    let car=live.cars.get(k);if(!car){car=liveMake(t.mode,t.code);live.cars.set(k,car)}
+    let seen=0;
+    car.parts.forEach((part,i)=>{
+      let head,tail;
+      if(t.free){
+        const r=t.bearing*Math.PI/180, step=d=>({lat:p.lat+d*Math.cos(r)/111320,lon:p.lon+d*Math.sin(r)/(111320*Math.cos(p.lat*Math.PI/180))});
+        head=step(car.len/2-i*car.len);tail=step(-car.len/2-i*car.len);
+      }else{
+        // cars follow the route round bends; the first one starts at the reported position
+        const front=Math.max(car.len*car.parts.length,t.s+car.len/2)-i*car.len;
+        head=pointAt(t,front);tail=pointAt(t,front-car.len+.5);
+      }
+      seen|=livePlace(car,i,head,tail,t.mode);
+    });
+    count+=seen;
+  }
+  const text=count?'🚌 '+count+' in view':'🚌 '+(live.note||'None in view');
+  if($('transit').textContent!==text)$('transit').textContent=text;
+}
+function liveSet(on){
+  live.on=on;$('transit').setAttribute('aria-pressed',on);
+  try{localStorage.setItem('transit',on?'1':'')}catch(e){}
+  live.timers.forEach(clearInterval);live.timers=[];
+  if(!live.group){live.group=new THREE.Group();scene.add(live.group)}
+  if(on){
+    $('transit').textContent='🚌 Looking…';live.busy=false;live.sj=true;liveTimetable().then(liveGps);
+    live.timers=[setInterval(liveTimetable,30000),setInterval(liveGps,10000),setInterval(liveMove,60)];
+  }else{for(const k of [...live.cars.keys()])liveDrop(k);live.trips.clear();$('transit').textContent='🚌 Buses & trains'}
+}
+$('transit').onclick=()=>liveSet(!live.on);
+setTimeout(()=>{try{if(localStorage.getItem('transit'))liveSet(true)}catch(e){}});
 async function json(u,opt){const r=await fetch(u,opt);if(!r.ok)throw new Error(new URL(u).host+' answered '+r.status);return r.json()}
 // The same address question is only asked once a fortnight
 async function cachedJson(u){const hit=await idb.get('adr:'+u);if(hit)return hit;const d=await json(u);if(d.adresser?.length)idb.put('adr:'+u,d);return d}
@@ -1067,7 +1275,7 @@ const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 
 const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
 // Houses with a fixed colour. Their positions come from the national address register.
 const greens={pts:[],asked:false};
-const tag=t=>$('ver').textContent='v23'+(t?' · '+t:'');
+const tag=t=>$('ver').textContent='v25'+(t?' · '+t:'');
 function findGreens(){
   if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
   greens.asked=true;
@@ -1213,7 +1421,7 @@ function drawHome(){
   slab('plinth',a0,a1,W,e,foot,plinth);
   for(let u=a0+.15;u<a1;u+=.32)slab('batten',u,u+.05,e,e+.035,plinth,3.3);
   for(const [u0,u1] of HOME.stairs)for(let k=0;k<4;k++)slab('step',u0,u1,-1.8+k*.45,0,foot,(k+1)*.16);
-  const colours={wall:HERREGARD,batten:'#7a7949',trim:'#f4f2ea',glass:'#5b7488',roof:'#45474a',step:'#a9a7a0',plinth:'#cfccc3'};
+  const colours={wall:HERREGARD,batten:'#7a7949',trim:'#f4f2ea',glass:'#5b7488',roof:'#9a3f36',step:'#a9a7a0',plinth:'#cfccc3'};
   for(const k of Object.keys(lists)){
     const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(lists[k],3));geo.computeVertexNormals();
     groups.plot.add(new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color:colours[k],side:THREE.DoubleSide,flatShading:true})));
@@ -1258,7 +1466,10 @@ function addPlot(){
       const l=pip(q.x,q.z,m.userData.ring.map(v=>({x:v.x,z:v.y})))?0:Math.hypot(m.userData.c.x-q.x,m.userData.c.y-q.z);
       if(l<d){d=l;hit=m}
     }
-    if(hit)hit.material=[paint_(wall),paint_(roof)];
+    if(!hit)continue;
+    const touches=m=>m.userData.ring.some(a=>hit.userData.ring.some(b=>a.distanceTo(b)<1.5));
+    for(const m of groups.buildings.children)
+      if(m.visible&&m.userData.ring&&(m===hit||(Math.hypot(m.userData.c.x-q.x,m.userData.c.y-q.z)<12&&touches(m))))m.material=[paint_(wall),paint_(roof)];
   }
   const hedge=[], wood=[], iron=[];
   const block=(list,x,y,z,w,h,d,rot)=>{
