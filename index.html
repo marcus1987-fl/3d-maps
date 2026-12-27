@@ -49,10 +49,14 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 #bubble::after{content:"";position:absolute;left:50%;bottom:-8px;margin-left:-8px;border:8px solid transparent;border-bottom:0;border-top-color:var(--snow)}
 #bubble button{position:absolute;right:4px;top:4px;width:26px;margin:0;padding:0;border:0;background:none;color:inherit}
 #gps{position:fixed;top:10px;right:10px;z-index:4;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
-#gps #detail{width:auto;margin:0;padding:8px 10px;background:var(--night);color:var(--snow);border-radius:8px;box-shadow:0 2px 8px #0006}
 #gps #used{padding:5px 10px;font-size:12px;font-variant-numeric:tabular-nums}
 #mvpad{display:flex;gap:4px}#mvpad[hidden]{display:none}
 #gps button{width:auto;margin:0;padding:10px 14px;background:var(--night);box-shadow:0 2px 8px #0006}
+#gps .fab{width:58px;min-height:54px;padding:5px 2px;border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px}
+#gps .fab i{font-style:normal;font-size:19px;line-height:1.2}#gps .fab small{font-size:10px;line-height:1.15;color:var(--mute)}
+#gps .fab[aria-pressed=true]{border-color:var(--lamp)}#gps .fab[aria-pressed=true] small{color:var(--lamp)}
+.sec{margin-top:8px;border-top:1px solid #46557a;padding-top:8px}
+#mvpad button{flex:1}
 #gpsmsg,.gpsnote{max-width:240px;background:var(--snow);color:var(--night);padding:8px 10px;border-radius:10px;font-size:13px;white-space:pre-line}
 #destbox{width:min(290px,calc(100vw - 20px));background:var(--night);color:var(--snow);padding:10px;border-radius:12px;box-shadow:0 4px 14px #0008}
 #destbox input,#destbox select{width:100%;box-sizing:border-box;margin:0 0 6px}
@@ -103,13 +107,12 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <p id="imphint"></p>
 <div class="row"><button id="impcancel">Cancel</button><button id="impfit" hidden>Load area here</button><button id="impgo" style="background:var(--lamp);color:#1b1405;font-weight:700;border:0">Import</button></div>
 </div></div>
-<div id="gps"><button id="transit" aria-pressed="false">🚌 Buses &amp; trains</button><button id="mv13" hidden>✥ Move house 13</button><div id="mvpad" hidden><button data-e="-1" data-n="0">← W</button><button data-e="0" data-n="1">↑ N</button><button data-e="0" data-n="-1">↓ S</button><button data-e="1" data-n="0">E →</button></div><button id="used" title="Map data downloaded. Tap to reset">⬇ 0 kB</button><button id="winterbtn" aria-pressed="false">❄ Winter</button><button id="gpsbtn">📍 Start GPS</button><button id="gpsfollow" hidden>Following car</button>
-<select id="detail" aria-label="Map while following"><option value="full">Full detail</option><option value="saver">Data saver</option><option value="off">No detailed map</option></select><button id="gpxbtn">📂 Import GPX</button><button id="gpxclear" hidden>✕ Remove GPX</button><input type="file" id="gpxfile" hidden><button id="destbtn">🏁 Destination</button>
+<div id="gps"><button id="gpsbtn" class="fab"><i>📍</i><small>GPS</small></button><button id="gpsfollow" class="fab" hidden><i>🎥</i><small>Following</small></button><button id="destbtn" class="fab"><i>🏁</i><small>Route</small></button><button id="transit" class="fab" aria-pressed="false"><i>🚌</i><small>Transit</small></button><button id="winterbtn" class="fab" aria-pressed="false"><i>❄</i><small>Winter</small></button><button id="used" title="Map data downloaded. Tap to reset">⬇ 0 kB</button>
 <div id="destbox" hidden><input id="dest" type="search" placeholder="Address or street" autocomplete="off" aria-label="Destination address"><div id="desthits"></div>
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
-<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v26</small></summary>
+<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v27</small></summary>
 <progress id="bar" max="1" hidden></progress>
 <p id="status" role="status">If this message stays, the app isn’t running. Open the downloaded file in Chrome, Edge, Firefox or Safari on a computer.</p>
 <label for="street">Street in Norway (add “, town” to narrow)</label>
@@ -120,18 +123,9 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <button id="slice">Slice…</button>
 <button id="ifc">Export IFC…</button>
 <button id="imp">Import IFC…</button><input type="file" id="impfile" accept=".ifc" hidden>
+<button id="gpxbtn">Import GPX…</button><button id="gpxclear" hidden>Remove GPX</button><input type="file" id="gpxfile" hidden>
 <div id="implist"></div>
-<label>WMS map<select id="wmspreset">
-<option value="https://wms.geonorge.no/skwms1/wms.topo|topo">Topographic</option>
-<option value="https://wms.geonorge.no/skwms1/wms.topograatone|">Topographic, greyscale</option>
-<option value="https://kart.api.kartverket.no/topo/v1/ows|">New topographic (early version)</option>
-<option value="https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer|World_Imagery">Aerial photo (Esri, no token)</option>
-<option value="https://services.norgeibilder.no/wms/ortofoto|">Aerial photo (Norge i bilder, token)</option>
-</select></label>
-<label>Norge i bilder token<input id="token" type="password" autocomplete="off"></label>
-<label>WMS service<input id="url" value="https://wms.geonorge.no/skwms1/wms.topo"></label>
-<button id="caps">List layers</button>
-<label>Map layer<select id="layer"><option value="topo">topo</option></select></label>
+<details class="sec"><summary>Layers and view</summary>
 <label>Terrain exaggeration<input id="exag" type="range" min="1" max="3" step="0.1" value="1"></label>
 <label>Contour interval on the sides<select id="step"><option value="1">1 m</option><option value="2">2 m</option><option value="5" selected>5 m</option><option value="10">10 m</option></select></label>
 <label><input type="checkbox" data-g="buildings" checked> Houses</label>
@@ -146,6 +140,23 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <label>Minimum rock cover over tunnels (m)<input id="cover" type="number" min="0" max="50" value="5"></label>
 <label><input type="checkbox" data-g="lifts" checked> Ski lifts and power lines</label>
 <label>Tree limit<select id="trees"><option value="1500">1,500</option><option value="5000">5,000</option><option value="15000" selected>15,000</option><option value="1e9">No limit</option></select></label>
+</details>
+<details class="sec"><summary>Following and house 13</summary>
+<label>Map while following the car<select id="detail"><option value="full">Full detail</option><option value="saver">Data saver</option><option value="off">No detailed map</option></select></label>
+<button id="mv13" hidden>✥ Move house 13</button><div id="mvpad" hidden><button data-e="-1" data-n="0">← W</button><button data-e="0" data-n="1">↑ N</button><button data-e="0" data-n="-1">↓ S</button><button data-e="1" data-n="0">E →</button></div>
+</details>
+<details class="sec"><summary>Map sources</summary>
+<label>WMS map<select id="wmspreset">
+<option value="https://wms.geonorge.no/skwms1/wms.topo|topo">Topographic</option>
+<option value="https://wms.geonorge.no/skwms1/wms.topograatone|">Topographic, greyscale</option>
+<option value="https://kart.api.kartverket.no/topo/v1/ows|">New topographic (early version)</option>
+<option value="https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer|World_Imagery">Aerial photo (Esri, no token)</option>
+<option value="https://services.norgeibilder.no/wms/ortofoto|">Aerial photo (Norge i bilder, token)</option>
+</select></label>
+<label>Norge i bilder token<input id="token" type="password" autocomplete="off"></label>
+<label>WMS service<input id="url" value="https://wms.geonorge.no/skwms1/wms.topo"></label>
+<button id="caps">List layers</button>
+<label>Map layer<select id="layer"><option value="topo">topo</option></select></label>
 <label>Open WFS datasets<select id="preset">
 <option value="matrikkelen-bygningspunkt">Building points</option>
 <option value="stedsnavn">Place names</option>
@@ -163,6 +174,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <button id="wload">Add WFS features in 3D</button>
 <label><input type="checkbox" data-g="wfs" checked> WFS features</label>
 <button id="wclear">Remove WFS layers</button>
+</details>
 <div id="legend"></div>
 </details>
 </aside>
@@ -203,6 +215,7 @@ const segHit=(ax,ay,bx,by,cx,cy,dx,dy)=>{const d=(bx-ax)*(dy-cy)-(by-ay)*(dx-cx)
 // Data counter: every download goes through fetch. The size on the wire is used where the server tells it.
 let used=0;
 const showUsed=()=>{$('used').textContent='⬇ '+(used<1e6?Math.round(used/1e3)+' kB':used<1e9?(used/1e6).toFixed(1)+' MB':(used/1e9).toFixed(2)+' GB')};
+const setCap=(id,text,icon)=>{const b=$(id);b.querySelector('small').textContent=text;if(icon)b.querySelector('i').textContent=icon};
 $('used').onclick=()=>{used=0;showUsed()};
 const plainFetch=window.fetch.bind(window);
 window.fetch=async(...a)=>{
@@ -410,8 +423,8 @@ function liveMove(){
     });
     count+=seen;
   }
-  const text=count?'🚌 '+count+' in view':'🚌 '+(live.note||'None in view');
-  if($('transit').textContent!==text)$('transit').textContent=text;
+  const text=count?count+' in view':live.note||'None in view';
+  if($('transit').querySelector('small').textContent!==text)setCap('transit',text);
 }
 function liveSet(on){
   live.on=on;$('transit').setAttribute('aria-pressed',on);
@@ -419,9 +432,9 @@ function liveSet(on){
   live.timers.forEach(clearInterval);live.timers=[];
   if(!live.group){live.group=new THREE.Group();scene.add(live.group)}
   if(on){
-    $('transit').textContent='🚌 Looking…';live.busy=false;live.sj=true;liveTimetable().then(liveGps);
+    setCap('transit','Looking…');live.busy=false;live.sj=true;liveTimetable().then(liveGps);
     live.timers=[setInterval(liveTimetable,30000),setInterval(liveGps,10000),setInterval(liveMove,60)];
-  }else{for(const k of [...live.cars.keys()])liveDrop(k);live.trips.clear();$('transit').textContent='🚌 Buses & trains'}
+  }else{for(const k of [...live.cars.keys()])liveDrop(k);live.trips.clear();setCap('transit','Transit')}
 }
 $('transit').onclick=()=>liveSet(!live.on);
 setTimeout(()=>{try{if(localStorage.getItem('transit'))liveSet(true)}catch(e){}});
@@ -1275,7 +1288,7 @@ const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 
 const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
 // Houses with a fixed colour. Their positions come from the national address register.
 const greens={pts:[],asked:false};
-const tag=t=>$('ver').textContent='v26'+(t?' · '+t:'');
+const tag=t=>$('ver').textContent='v27'+(t?' · '+t:'');
 function findGreens(){
   if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
   greens.asked=true;
@@ -2689,8 +2702,8 @@ renderer.domElement.addEventListener('pointerup',async e=>{
 // ---- Slice tool: pick a line or an outline on a 2D map covering a larger area
 const sm={pts:[],closed:false,flip:false,img:null,ie:null,span:3000,cx:0,cy:0,loading:false};
 // Everything here is in metres east/north of the current model's centre
-function makeArea({ce,cn,w,h,ux,uy,poly}){
-  const lat=box.lat+cn/box.ky, lon=box.lon+ce/box.kx, kx=111320*Math.cos(lat*Math.PI/180), ky=111320;
+function makeArea({ce,cn,w,h,ux,uy,poly},o=box){
+  const lat=o.lat+cn/o.ky, lon=o.lon+ce/o.kx, kx=111320*Math.cos(lat*Math.PI/180), ky=111320;
   const aw=Math.abs(ux)*w+Math.abs(uy)*h, ah=Math.abs(uy)*w+Math.abs(ux)*h;
   const pl=poly&&poly.map(q=>{const de=q.e-ce,dn=q.n-cn;return{x:de*ux+dn*uy,z:de*uy-dn*ux}});
   return {lat,lon,kx,ky,w,h,ux,uy,aw,ah,ce,cn,...gridFor(w,h),W:lon-aw/2/kx,E:lon+aw/2/kx,S:lat-ah/2/ky,Nn:lat+ah/2/ky,poly:pl,area:pl?shoelace(pl):w*h};
@@ -2733,7 +2746,7 @@ function corridorArea(route){
   if(made&&!made.error){made.outline=poly;made.half=half}
   return made;
 }
-function polyArea(pts){
+function polyArea(pts,o){
   let best=null;
   pts.forEach((p,i)=>{
     const q=pts[(i+1)%pts.length], len=Math.hypot(q.e-p.e,q.n-p.n);if(len<1)return;
@@ -2748,7 +2761,7 @@ function polyArea(pts){
   if(Math.max(w,h)<50)return {error:'The outline is too small.'};
   if(Math.max(w,h)>20000)return {error:'The outline is longer than 20 km. Draw a smaller one.'};
   const am=(a0+a1)/2, bm=(b0+b1)/2;
-  const made=makeArea({ce:am*ux-bm*uy,cn:am*uy+bm*ux,w,h,ux,uy,poly:pts});made.outline=pts;
+  const made=makeArea({ce:am*ux-bm*uy,cn:am*uy+bm*ux,w,h,ux,uy,poly:pts},o);made.outline=pts;
   return made.area>150e6?{error:'The outline covers more than 150 km². Draw a smaller one.'}:made;
 }
 function currentSlice(){
@@ -3462,14 +3475,14 @@ function gpsStop(msg){
   if(gps.car)gps.car.visible=false;
   carSeeThrough(false);
   if(gps.lock){gps.lock.release().catch(()=>{});gps.lock=null}
-  $('gpsbtn').textContent='📍 Start GPS';$('gpsfollow').hidden=true;gpsSay(msg||'');
+  setCap('gpsbtn','GPS','📍');$('gpsbtn').setAttribute('aria-pressed',false);$('gpsfollow').hidden=true;gpsSay(msg||'');
 }
 const blocked=()=>'The browser blocked location.'+(location.protocol==='content:'||!isSecureContext?' A file opened from the phone can’t use GPS: put it on an https web address and open that.':' Allow location for this page in the browser settings.');
 $('gpsbtn').onclick=()=>{
   if(gps.id!==null)return gpsStop();
   if(!navigator.geolocation)return gpsSay('This browser has no location service.');
   gps.car=gps.car||carModel();gps.follow=true;
-  $('gpsbtn').textContent='■ Stop GPS';$('gpsfollow').hidden=false;$('gpsfollow').textContent='Following car';gpsSay('Finding your position…');
+  setCap('gpsbtn','Stop','■');$('gpsbtn').setAttribute('aria-pressed',true);$('gpsfollow').hidden=false;setCap('gpsfollow','Following');$('gpsfollow').setAttribute('aria-pressed',true);gpsSay('Finding your position…');
   gps.id=navigator.geolocation.watchPosition(gpsFix,e=>{
     if(e.code===1)gpsStop(blocked());else if(!gps.tunnel)gpsSay('No position yet ('+e.message+').');
   },{enableHighAccuracy:true,maximumAge:1000,timeout:20000});
@@ -3482,7 +3495,7 @@ $('detail').onchange=()=>{
   ahead.next=null;gps.loaded=-1e9;
   if($('detail').value!=='off'){for(const t of light.tiles.values())dropLight(t);light.tiles.clear();if(gps.fix&&gps.id!==null)carArea()}
 };
-$('gpsfollow').onclick=()=>{gps.follow=!gps.follow;gps.framed=null;$('gpsfollow').textContent=gps.follow?'Following car':'Follow car'};
+$('gpsfollow').onclick=()=>{gps.follow=!gps.follow;gps.framed=null;setCap('gpsfollow',gps.follow?'Following':'Follow');$('gpsfollow').setAttribute('aria-pressed',gps.follow)};
 
 // ---- Winter and cross-country tracks (OpenStreetMap piste:type=nordic and ski routes)
 let winter=false;try{winter=localStorage.getItem('winter')==='1'}catch(e){}
@@ -3541,7 +3554,7 @@ function applyWinter(){
   scene.background=winter?winterSky:summerSky;
   groups.trees?.traverse(o=>{if(o.userData.winter)o.visible=winter});
   toggle();
-  $('winterbtn').textContent=winter?'☀ Summer':'❄ Winter';$('winterbtn').setAttribute('aria-pressed',winter);
+  setCap('winterbtn',winter?'Summer':'Winter',winter?'☀':'❄');$('winterbtn').setAttribute('aria-pressed',winter);
 }
 // The 2D map: washed white, with the tracks drawn over it
 let slicePiste=[], sliceRun=0;
@@ -3869,6 +3882,42 @@ async function preload(run){
   done=all.length;if(run===routeRun)note();
 }
 // the blue line: on the road where the model is detailed, on the low terrain elsewhere
+const glowU={uTime:{value:0},uRes:{value:new THREE.Vector2(1,1)}};
+function glowLine(P){
+  const pos=[],prev=[],next=[],side=[],along=[],idx=[];let s=0;
+  P.forEach((p,i)=>{
+    const a=P[Math.max(0,i-1)],b=P[Math.min(P.length-1,i+1)];
+    if(i)s+=Math.hypot(p.x-a.x,p.z-a.z);
+    for(const k of [-1,1]){pos.push(p.x,p.y+.9,p.z);prev.push(a.x,a.y+.9,a.z);next.push(b.x,b.y+.9,b.z);side.push(k);along.push(s)}
+    if(i){const n=i*2;idx.push(n-2,n-1,n,n-1,n+1,n)}
+  });
+  const geo=new THREE.BufferGeometry(), put=(name,v,n)=>geo.setAttribute(name,new THREE.Float32BufferAttribute(v,n));
+  put('position',pos,3);put('prev',prev,3);put('next',next,3);put('side',side,1);put('along',along,1);geo.setIndex(idx);
+  const mat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,
+    uniforms:{...glowU,uPulse:{value:Math.max(120,s/8)}},
+    vertexShader:`attribute vec3 prev,next;attribute float side,along;uniform vec2 uRes;varying float vSide,vAlong;
+      void main(){
+        mat4 m=projectionMatrix*modelViewMatrix;vec4 p=m*vec4(position,1.),a=m*vec4(prev,1.),b=m*vec4(next,1.);
+        vec2 here=p.xy/p.w*uRes, from=a.w>0.?a.xy/a.w*uRes:here, to=b.w>0.?b.xy/b.w*uRes:here, d=to-from;
+        d=length(d)>1e-4?normalize(d):vec2(1.,0.);
+        p.xy+=vec2(-d.y,d.x)*side*10./uRes*2.*p.w;
+        vSide=side;vAlong=along;gl_Position=p;
+      }`,
+    fragmentShader:`uniform float uTime,uPulse;varying float vSide,vAlong;
+      void main(){
+        float d=abs(vSide), core=1.-smoothstep(.11,.19,d), glow=pow(1.-d,2.4)*.65;
+        float run=fract(vAlong/uPulse-uTime*.22), spark=pow(run,14.);
+        vec3 col=mix(vec3(1.,.16,.62),vec3(1.,.86,.95),core*(.45+.55*spark));
+        gl_FragColor=vec4(col,clamp(core+glow*(1.+1.6*spark),0.,1.));
+      }`});
+  const mesh=new THREE.Mesh(geo,mat);
+  mesh.onBeforeRender=()=>{
+    glowU.uTime.value=performance.now()/1000%1000;glowU.uRes.value.set(innerWidth,innerHeight);
+    // seen from far off, the track is not allowed to disappear behind hills and houses
+    mat.depthTest=camera.position.distanceTo(controls.target)<450;
+  };
+  return mesh;
+}
 function drawRoute(){
   for(const k of ['line','flag'])if(far[k]){scene.remove(far[k]);far[k].geometry.dispose();far[k].material.dispose();far[k]=null}
   if(!route)return;
@@ -3883,9 +3932,11 @@ function drawRoute(){
     const q=local(lat,lon);let y,half;
     if(inside(q)){y=snapY(q)+.3;half=1.1;lastY=y-.3}
     else{const h=farHeight(lat,lon);y=h!==null?(h-data.h.min)*EX+.35:lastY!==null?lastY+.35:ground(q.x,q.z)+.35;half=1.3;lastY=y-.35}
-    return{x:q.x,y:y+(route.half||0)*.1,z:q.z,half:Math.max(half,route.half||0)};
+    return{x:q.x,y,z:q.z,half};
   };
+  const path=[];
   const push=c=>{
+    if(route.gpx){path.push(c);return}
     if(prev){
       const dx=c.x-prev.x,dz=c.z-prev.z,l=Math.hypot(dx,dz)||1,nx=-dz/l,nz=dx/l;
       const A=[prev.x+nx*prev.half,prev.y,prev.z+nz*prev.half],B=[prev.x-nx*prev.half,prev.y,prev.z-nz*prev.half],C=[c.x+nx*c.half,c.y,c.z+nz*c.half],D=[c.x-nx*c.half,c.y,c.z-nz*c.half];
@@ -3898,11 +3949,11 @@ function drawRoute(){
     for(let k=1;k<=m;k++)push(point(a.lat+(b.lat-a.lat)*k/m,a.lon+(b.lon-a.lon)*k/m));
   }
   const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(V,3));
-  far.line=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:route.gpx?'#ff2fa0':'#2f9bff',depthTest:!(route.half>4),side:THREE.DoubleSide,transparent:true,opacity:.7,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-4,polygonOffsetUnits:-4}));
+  far.line=route.gpx?glowLine(path):new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:'#2f9bff',side:THREE.DoubleSide,transparent:true,opacity:.7,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-4,polygonOffsetUnits:-4}));
   far.line.renderOrder=2;far.line.frustumCulled=false;scene.add(far.line);
   const end=point(route.to.lat,route.to.lon);
   far.flag=new THREE.Mesh(new THREE.ConeGeometry(5,16,4),new THREE.MeshBasicMaterial({color:'#2fd07a',depthTest:false,transparent:true}));
-  far.flag.rotation.x=Math.PI;far.flag.scale.setScalar(Math.max(1,(route.half||0)/2));far.flag.position.set(end.x,end.y+12,end.z);far.flag.renderOrder=10;scene.add(far.flag);
+  far.flag.rotation.x=Math.PI;if(route.gpx){far.flag.material.color.set('#ff5cb8');far.flag.onBeforeRender=()=>{};far.flag.scale.setScalar(Math.max(.35,camera.position.distanceTo(controls.target)/900))}far.flag.position.set(end.x,end.y+12,end.z);far.flag.renderOrder=10;scene.add(far.flag);
 }
 // the low-detail layer lives in map coordinates, so it moves when a new detailed area takes over
 // the nearest place on the corridor road, for when there is no detailed model under the car
@@ -4004,14 +4055,37 @@ function readGpx(text){
   const el=all('name')[0];
   return{line,name:(el?.textContent||'').trim()};
 }
+function hull(pts){
+  const p=[...pts].sort((a,b)=>a.e-b.e||a.n-b.n), turn=(o,a,b)=>(a.e-o.e)*(b.n-o.n)-(a.n-o.n)*(b.e-o.e);
+  const half=list=>{const h=[];for(const q of list){while(h.length>1&&turn(h[h.length-2],h[h.length-1],q)<=0)h.pop();h.push(q)}h.pop();return h};
+  return half(p).concat(half(p.reverse()));
+}
+// returns the area and its corners as positions, or null when it is too large to load whole
+function gpxArea(line,lat,lon,span){
+  const o={lat,lon,kx:111320*Math.cos(lat*Math.PI/180),ky:111320}, margin=Math.max(120,Math.min(400,span*.08));
+  const round=[];
+  for(const q of hull(line.map(p=>({e:(p.lon-lon)*o.kx,n:(p.lat-lat)*o.ky}))))for(let a=0;a<16;a++)round.push({e:q.e+margin*Math.cos(a*Math.PI/8),n:q.n+margin*Math.sin(a*Math.PI/8)});
+  const ring=hull(round);
+  // the ground can be cut along at most 128 corners: drop the ones that matter least
+  while(ring.length>120){
+    let best=0,least=Infinity;
+    ring.forEach((b,i)=>{const a=ring[(i+ring.length-1)%ring.length],c=ring[(i+1)%ring.length], t=Math.abs((b.e-a.e)*(c.n-a.n)-(b.n-a.n)*(c.e-a.e));if(t<least){least=t;best=i}});
+    ring.splice(best,1);
+  }
+  const made=polyArea(ring,o);if(!made||made.error)return null;
+  // the same rectangle, turned so that north is roughly up
+  let {ux,uy,w,h}=made;
+  for(let k=0;k<3&&ux<Math.SQRT1_2-1e-9;k++){[ux,uy]=[uy,-ux];[w,h]=[h,w]}
+  return{b:makeArea({ce:made.ce,cn:made.cn,w,h,ux,uy,poly:ring},o),corners:ring.map(q=>({lat:lat+q.n/o.ky,lon:lon+q.e/o.kx}))};
+}
 function frameTrack(){
   const q=route.pts.map(p=>local(p.lat,p.lon)), xs=q.map(p=>p.x), zs=q.map(p=>p.z);
   const span=a=>{let lo=Infinity,hi=-Infinity;for(const v of a){lo=Math.min(lo,v);hi=Math.max(hi,v)}return[(lo+hi)/2,hi-lo]};
   const [x,dx]=span(xs), [z,dz]=span(zs), t=Math.tan(25*Math.PI/180);
-  const d=Math.max(250,Math.min(52000,1.45*Math.max(dx/(2*t*camera.aspect),dz/(2*t))));
+  const d=Math.max(250,Math.min(52000,1.75*Math.max(dx/(2*t*camera.aspect),dz/(2*t))));
   const y=inside({x,z})?ground(x,z):ground(0,0);
   controls.target.set(x,y,z);camera.position.set(x,y+d*.86,z+d*.5);controls.update();
-  route.half=d>700?d/330:0;far.dirty=true;far.at=-1e9;
+  far.dirty=true;far.at=-1e9;
 }
 async function showGpx(text,file){
   const {line,name}=readGpx(text);
@@ -4027,15 +4101,15 @@ async function showGpx(text,file){
   $('gpxclear').hidden=false;destSay(route.text);
   let s=90,n=-90,w=180,e=-180;for(const p of line){s=Math.min(s,p.lat);n=Math.max(n,p.lat);w=Math.min(w,p.lon);e=Math.max(e,p.lon)}
   const lat=(s+n)/2, lon=(w+e)/2, kx=111320*Math.cos(lat*Math.PI/180), ky=111320, ew=(e-w)*kx, ns=(n-s)*ky;
-  const seen=box&&data&&line.every(p=>inside(local(p.lat,p.lon)));
+  const area=gpxArea(line,lat,lon,Math.max(ew,ns));
+  const seen=box&&data&&(area?area.corners:line).every(p=>inside(local(p.lat,p.lon)));
   if(!seen){
-    const short_=Math.max(ew,ns)<=2500;
-    if(!short_)preload(run); // the whole route in low detail
     ahead.next=null;gps.loaded=performance.now();gps.y=null;
-    if(short_){
-      const size=+$('area').value, bw=Math.max(size,ew+200), bh=Math.max(size,ns+200);
-      await loadArea({lat,lon,kx,ky,w:bw,h:bh,ux:1,uy:0,aw:bw,ah:bh,...gridFor(bw,bh),area:bw*bh,W:lon-bw/2/kx,E:lon+bw/2/kx,S:lat-bh/2/ky,Nn:lat+bh/2/ky});
-    }else if(!(box&&data&&inside(local(line[0].lat,line[0].lon))))await loadArea(areaBox(line[0].lat,line[0].lon,Math.max(600,+$('area').value)));
+    if(area)await loadArea(area.b);
+    else{ // too large to load whole: detail at the start, and a strip along the rest
+      preload(run);
+      if(!(box&&data&&inside(local(line[0].lat,line[0].lon))))await loadArea(areaBox(line[0].lat,line[0].lon,Math.max(600,+$('area').value)));
+    }
   }
   if(run===routeRun&&box&&data)frameTrack();
 }
