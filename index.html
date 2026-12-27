@@ -109,7 +109,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
-<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v22</small></summary>
+<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v23</small></summary>
 <progress id="bar" max="1" hidden></progress>
 <p id="status" role="status">If this message stays, the app isn’t running. Open the downloaded file in Chrome, Edge, Firefox or Safari on a computer.</p>
 <label for="street">Street in Norway (add “, town” to narrow)</label>
@@ -1067,7 +1067,7 @@ const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 
 const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
 // Houses with a fixed colour. Their positions come from the national address register.
 const greens={pts:[],asked:false};
-const tag=t=>$('ver').textContent='v22'+(t?' · '+t:'');
+const tag=t=>$('ver').textContent='v23'+(t?' · '+t:'');
 function findGreens(){
   if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
   greens.asked=true;
@@ -1109,6 +1109,9 @@ const PLOT={
     [[308,1733],[630,1712]],[[675,1720],[683,1795]],[[962,505],[990,578]],[[700,468],[780,488]],[[870,1648],[935,1640]],[[3,1398],[75,1398]],[[715,2105],[815,2125]]],
   fence:[[[212,620],[222,960],[228,1335]],[[0,1015],[216,962]],[[347,1010],[345,1170]],[[895,937],[1078,930]],[[972,940],[975,1040],[955,1310],[1078,1320]],
     [[0,1405],[215,1395]],[[335,1440],[1078,1420]],[[955,1470],[1015,1600],[1070,1720]],[[315,1805],[560,1890],[860,1985]]],
+  // neighbours' walls and roofs as seen on an aerial view (Google Earth, 27.12.2026), at their places on the plan map
+  paint:[[548,565,'#eeeae0','#45474a'],[645,815,'#eeeae0','#9a3f36'],[442,1232,'#d5d3cc','#b0493a'],
+    [740,1580,'#d5d3cc','#5a5552'],[865,1785,'#eeeae0','#a8443a']],
   manholes:[[414,682],[488,917],[253,1080],[928,618],[636,1397],[740,1397],[146,1886],[227,1903]]
 };
 // 13B and 13C as on the facade drawings A40-02 and A40-03 (2022). Metres. u runs from the north end,
@@ -1248,6 +1251,15 @@ function addPlot(){
     if(!ring.every(inside)||have.some(m=>pip(c.x,c.z,m.userData.ring.map(v=>({x:v.x,z:v.y})))||Math.hypot(m.userData.c.x-c.x,m.userData.c.y-c.z)<3))return;
     house([ring.concat(ring[0])],{building:i?'garage':'house',height:i?'3':'7'});
   });
+  for(const [px,py,wall,roof] of PLOT.paint){
+    const q=fit.at([px,py]);let hit=null,d=7;
+    for(const m of groups.buildings.children){
+      if(!m.visible||!m.userData.ring)continue;
+      const l=pip(q.x,q.z,m.userData.ring.map(v=>({x:v.x,z:v.y})))?0:Math.hypot(m.userData.c.x-q.x,m.userData.c.y-q.z);
+      if(l<d){d=l;hit=m}
+    }
+    if(hit)hit.material=[paint_(wall),paint_(roof)];
+  }
   const hedge=[], wood=[], iron=[];
   const block=(list,x,y,z,w,h,d,rot)=>{
     const geo=new THREE.BoxGeometry(w,h,d).toNonIndexed();geo.rotateY(rot);geo.translate(x,y,z);
