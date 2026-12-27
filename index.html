@@ -108,7 +108,7 @@ progress{width:100%;height:8px;margin-top:10px;accent-color:var(--lamp)}
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
-<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v20</small></summary>
+<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v21</small></summary>
 <progress id="bar" max="1" hidden></progress>
 <p id="status" role="status">If this message stays, the app isn’t running. Open the downloaded file in Chrome, Edge, Firefox or Safari on a computer.</p>
 <label for="street">Street in Norway (add “, town” to narrow)</label>
@@ -1066,7 +1066,7 @@ const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 
 const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
 // Houses with a fixed colour. Their positions come from the national address register.
 const greens={pts:[],asked:false};
-const tag=t=>$('ver').textContent='v20'+(t?' · '+t:'');
+const tag=t=>$('ver').textContent='v21'+(t?' · '+t:'');
 function findGreens(){
   if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
   greens.asked=true;
@@ -1124,15 +1124,14 @@ function drawHome(){
   const area=r=>Math.abs(r.reduce((a,p,i)=>{const q=r[(i+1)%r.length];return a+p.x*q.y-q.x*p.y},0))/2;
   const houses=groups.buildings.children.filter(m=>m.userData.ring&&area(m.userData.ring)>60);
   const pts=greens.pts.map(a=>local(a.lat,a.lon));
-  let main=null,d=12;
-  for(const p of pts)for(const m of houses){
-    const ring=m.userData.ring;
-    const l=pip(p.x,p.z,ring.map(v=>({x:v.x,z:v.y})))?0:Math.min(...ring.map(v=>Math.hypot(v.x-p.x,v.y-p.z)));
-    if(l<d||(l===d&&main&&area(ring)>area(main.userData.ring))){d=l;main=m}
-  }
   if(!pts.length)return false;
-  // every footprint at 13B or 13C counts, in case the two halves are mapped separately
-  const near=houses.filter(m=>m===main||pts.some(p=>pip(p.x,p.z,m.userData.ring.map(v=>({x:v.x,z:v.y})))));
+  // The house is the biggest outline at the two address points. The nearest one is not good enough: a shed can be nearer.
+  const mid={x:pts.reduce((a,p)=>a+p.x,0)/pts.length,z:pts.reduce((a,p)=>a+p.z,0)/pts.length};
+  const flat=m=>m.userData.ring.map(v=>({x:v.x,z:v.y})), holds=m=>pts.some(p=>pip(p.x,p.z,flat(m)));
+  const close=houses.filter(m=>holds(m)||Math.hypot(m.userData.c.x-mid.x,m.userData.c.y-mid.z)<13);
+  const main=close.sort((a,b)=>area(b.userData.ring)-area(a.userData.ring))[0]||null;
+  // and the other half, where the two are mapped separately
+  const near=close.filter(m=>m===main||m.userData.ring.some(v=>main.userData.ring.some(w=>v.distanceTo(w)<1.2)));
   // direction of the house from its longest wall, pointing north
   const rings=near.map(m=>m.userData.ring.map(v=>enu(v.x,v.y)));
   const r=main?main.userData.ring.map(v=>enu(v.x,v.y)):[];let dir=[0,1],len=0;
@@ -1195,15 +1194,17 @@ function drawHome(){
     const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(lists[k],3));geo.computeVertexNormals();
     groups.plot.add(new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color:colours[k],side:THREE.DoubleSide,flatShading:true})));
   }
-  // the plain blocks it replaces
+  // the plain blocks it replaces: every outline the new house stands on
+  const spots=[];for(let u=.5;u<L;u+=1)for(let q=.5;q<W+1;q+=1)spots.push(at(u,q));
   for(const m of groups.buildings.children){
-    if(!m.userData.c)continue;
-    const [x,y]=enu(m.userData.c.x,m.userData.c.y), u=north-(x*dir[0]+y*dir[1]), s_=x*east[0]+y*east[1]-west;
-    if(near.includes(m)||(u>0&&u<L&&s_>0&&s_<W))m.visible=false;
+    if(!m.userData.ring)continue;
+    const ring=m.userData.ring.map(v=>({x:v.x,z:v.y})), covered=spots.filter(q=>pip(q.x,q.z,ring)).length;
+    if(near.includes(m)||covered>12||covered>area(m.userData.ring)*.3)m.visible=false;
   }
+  const size=r.length?Math.round(Math.max(...along)-Math.min(...along))+' × '+Math.round(Math.max(...across)-Math.min(...across))+' m outline':'address only';
   groups.plot.userData.home=at(L/2,W/2);
   // the plan map is placed from the house too: its house is centred on pixel 782,1161
-  return{at([px,py]){
+  return{size,at([px,py]){
     const x=(px-782)*PLOT.m, y=(1161-py)*PLOT.m, c=at(L/2,W/2), [e,n]=enu(c.x,c.z);
     return loc(e+east[0]*x+dir[0]*y,n+east[1]*x+dir[1]*y);
   }};
@@ -1248,7 +1249,7 @@ function addPlot(){
     const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(list,3));geo.computeVertexNormals();
     g.add(new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color})));
   }
-  note('Østreheimsveien 13: house, hedges, fences and outbuildings added.');tag('13 drawn');
+  note('Østreheimsveien 13: house, hedges, fences and outbuildings added.');tag('13 drawn, '+fit.size);
 }
 function house(rings,tags){
   rings=rings.map(r=>r.slice(0,-1).map(q=>new THREE.Vector2(q.x,q.z))).filter(r=>r.length>2);
