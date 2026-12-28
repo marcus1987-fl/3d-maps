@@ -114,7 +114,7 @@ aside{z-index:5;touch-action:pan-y;overscroll-behavior:contain}
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
-<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v32</small></summary>
+<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v33</small></summary>
 <progress id="bar" max="1" hidden></progress>
 <p id="status" role="status">If this message stays, the app isn’t running. Open the downloaded file in Chrome, Edge, Firefox or Safari on a computer.</p>
 <label for="street">Address or street in Norway (add “, town” to narrow)</label>
@@ -1482,7 +1482,7 @@ const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 
 const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
 // Houses with a fixed colour. Their positions come from the national address register.
 const greens={pts:[],asked:false};
-const tag=t=>$('ver').textContent='v32'+(t?' · '+t:'');
+const tag=t=>$('ver').textContent='v33'+(t?' · '+t:'');
 function findGreens(){
   if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
   greens.asked=true;
@@ -2539,6 +2539,35 @@ function drawStreet(net){
   }
   groups.street.userData={lines:nLine,things:nThing};
 }
+// trees spread unevenly over the places where `is` holds
+function scatter(x0,x1,z0,z1,gap,is,out=[]){
+  const rand=(a,b)=>{const v=Math.sin(a*12.9898+b*78.233)*43758.5453;return v-Math.floor(v)};
+  for(let x=Math.ceil(x0/gap);x*gap<=x1;x++)for(let z=Math.ceil(z0/gap);z*gap<=z1;z++){
+    const q={x:(x+rand(x,z)*.8-.4)*gap,z:(z+rand(z,x)*.8-.4)*gap,h:6+rand(x+7,z+3)*8};
+    if(inside(q)&&is(q))out.push(q);
+  }
+  return out;
+}
+// forests and woods as mapped in OpenStreetMap, asked for only when they are needed
+function woodTrees(){
+  const d=data;
+  if(!d.woods){
+    if(!d.woodsAsked&&d.osm.length&&!box.big){
+      d.woodsAsked=true;
+      const a=toLL(-box.w/2,-box.h/2),b=toLL(box.w/2,box.h/2), bb=[Math.min(a.lat,b.lat),Math.min(a.lon,b.lon),Math.max(a.lat,b.lat),Math.max(a.lon,b.lon)].map(v=>v.toFixed(5)).join(',');
+      const q=`[out:json][timeout:30];(way[natural=wood](${bb});way[landuse=forest](${bb});relation[natural=wood](${bb});relation[landuse=forest](${bb}););out geom;`;
+      cachedJson('https://overpass-api.de/api/interpreter?data='+encodeURIComponent(q))
+        .then(r=>{if(d!==data)return;d.woods=r.elements||[];if(d.woods.length){build();placeImports()}})
+        .catch(e=>console.warn(e));
+    }
+    return[];
+  }
+  // each wood is a set of line pieces; a point is in it when a ray from it crosses them an odd number of times
+  const woods=d.woods.map(e=>(e.geometry?[e.geometry]:(e.members||[]).map(m=>m.geometry).filter(Boolean)).flatMap(g=>g.slice(1).map((q,i)=>[local(g[i].lat,g[i].lon),local(q.lat,q.lon)])));
+  const within=(q,sides)=>sides.reduce((n,[a,b])=>(a.z>q.z)!==(b.z>q.z)&&q.x<a.x+(b.x-a.x)*(q.z-a.z)/(b.z-a.z)?!n:n,false);
+  const gap=Math.max(7,Math.sqrt(box.w*box.h/(+$('trees').value||15000)/1.5));
+  return scatter(-box.w/2,box.w/2,-box.h/2,box.h/2,gap,q=>woods.some(w=>within(q,w)));
+}
 function drawTrees(){
   const found=data.osm.filter(e=>e.tags?.natural==='tree').map(e=>({...local(e.lat,e.lon),h:parseFloat(e.tags.height)||8})).filter(inside);
   const {dom,dtm}=data, mapped=found.length;
@@ -2571,6 +2600,13 @@ function drawTrees(){
     canopy=Math.round(100*tall/pixels);
   }
   groups.trees.userData.info=mapped+' mapped, '+(found.length-mapped)+' from height data'+(canopy==null?' (detection did not run)':', '+canopy+'% of the area is over 3 m tall');
+  // No treetops from the height data: use the mapped forests, and at Råbukken the forest seen in an aerial photo
+  let drawn=0,sited=0;
+  if(canopy==null||canopy<2){
+    for(const t of woodTrees()){found.push(t);drawn++}
+    if(box.site)for(const t of siteTrees()){found.push(t);sited++}
+  }
+  if(drawn||sited)groups.trees.userData.info+=', '+drawn+' from mapped forest, '+sited+' from the aerial photo';
   // none in lakes, rivers, streams or the sea (islands keep theirs); the margin covers the width of the crown
   const wet=waterTest();let dry=0;
   for(const t of found)if(wet(t.x,t.z,Math.min(3.4,Math.max(1.1,t.h*.2)))===null)found[dry++]=t;
@@ -2700,10 +2736,24 @@ function fromRaster(b,r,sea){
     }
     z=out;
   }
+  if(b.site&&sea!==undefined){
+    // even out the small steps in the ground (about 2 m either way), leaving the shore and the sea as they are
+    const nx=b.nx,ny=b.ny,gap=b.w/(nx-1), passes=gap>4?0:Math.max(1,Math.round((2.3/gap)**2*2));
+    const land=v=>Number.isFinite(v)&&v>.4;
+    for(let p=0;p<passes;p++){
+      const from=z.slice();
+      for(let j=1;j<ny-1;j++)for(let i=1;i<nx-1;i++){
+        const k=j*nx+i;if(!land(from[k]))continue;
+        let sum=0,weight=0;
+        for(let y=-1;y<=1;y++)for(let x=-1;x<=1;x++){const v=from[k+y*nx+x];if(land(v)){const w=(x?1:2)*(y?1:2);sum+=v*w;weight+=w}}
+        z[k]=sum/weight;
+      }
+    }
+  }
   const ok=z.filter(Number.isFinite), min=ok.length?ok.reduce((a,v)=>Math.min(a,v),Infinity):0;
   return {min,z:z.map(v=>Number.isFinite(v)?v-min:0)};
 }
-// ---- Råbukken (Furuvarpveien 64, Halden): any area up to about a square kilometre that holds it is shown in extra detail.
+// ---- Råbukken (Furuvarpveien 64, Halden): any area that holds it, large or small, gets the extra detail.
 // Outlines are in pixels of a map screenshot (north up) whose crosshair, at CROSS, is at the coordinates shown on it.
 const SITE={lat:59.07193,lon:11.40193,cross:[540,1170],m:.175,
   buildings:[
@@ -2715,14 +2765,13 @@ const SITE={lat:59.07193,lon:11.40193,cross:[540,1170],m:.175,
     {p:[[609,1030],[623,1025],[633,1043],[619,1049]],h:2.5,wall:'#8b3a2e',roof:'#4a4a4c'}],
   paths:[[[0,1035],[108,1018],[225,930],[300,828],[385,680],[490,535],[560,455]],[[602,548],[650,415],[695,300],[790,95],[835,0]]],
   jetties:[[[708,742],[744,758]],[[708,969],[748,983]]]};
-let siteFit=null, siteMap=null;
+let siteFit=null;
 const siteAt=(p,f=siteFit||{m:SITE.m,e:0,n:0})=>({lat:SITE.lat+((SITE.cross[1]-p[1])*f.m+f.n)/111320,lon:SITE.lon+((p[0]-SITE.cross[0])*f.m+f.e)/(111320*Math.cos(SITE.lat*Math.PI/180))});
-const hasSite=b=>b.w*b.h<1.3e6&&SITE.lat>b.S&&SITE.lat<b.Nn&&SITE.lon>b.W&&SITE.lon<b.E;
-const AERIAL='https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer';
+const hasSite=b=>SITE.lat>b.S&&SITE.lat<b.Nn&&SITE.lon>b.W&&SITE.lon<b.E;
 // a finer terrain grid for an area that holds the site
 function fineSite(b){
   b.site=hasSite(b);if(!b.site)return;
-  b.nx=Math.round(b.w/1.2);b.ny=Math.round(b.h/1.2);const k=Math.sqrt(16e4/(b.nx*b.ny));if(k<1){b.nx=Math.round(b.nx*k);b.ny=Math.round(b.ny*k)}
+  b.nx=Math.round(b.w/1.2);b.ny=Math.round(b.h/1.2);const k=Math.sqrt(36e4/(b.nx*b.ny));if(k<1){b.nx=Math.round(b.nx*k);b.ny=Math.round(b.ny*k)}
 }
 const middle=ring=>({lat:ring.reduce((a,q)=>a+q.lat,0)/ring.length,lon:ring.reduce((a,q)=>a+q.lon,0)/ring.length});
 // Size and exact position of the tracing, from how its houses fit those already in OpenStreetMap
@@ -2757,6 +2806,24 @@ function withSite(osm,b){
   });
   return list;
 }
+// Forest outlines traced from a Google Earth picture; its pixels are turned into the map screenshot's, by the main house
+const FOREST=[
+  [[470,1040],[690,1040],[700,1150],[770,1240],[740,1350],[700,1420],[720,1480],[640,1500],[590,1440],[590,1340],[520,1190],[440,1100]],
+  [[0,250],[900,250],[960,470],[720,640],[640,690],[590,620],[470,590],[380,590],[300,640],[340,780],[260,900],[0,1050]],
+  [[390,800],[500,780],[520,850],[430,900]],
+  [[560,780],[680,720],[700,800],[600,830]]];
+function siteTrees(){
+  const sides=FOREST.map(f=>f.map(p=>{const q=siteAt([633+(p[0]-578)*1.13,875+(p[1]-905)*1.13]);return local(q.lat,q.lon)}));
+  const roofs=data.osm.filter(e=>e.tags?.building&&e.geometry).map(e=>local(middle(e.geometry).lat,middle(e.geometry).lon));
+  const ways=data.osm.filter(e=>e.tags?.highway&&e.geometry).map(e=>e.geometry.map(q=>local(q.lat,q.lon))).filter(w=>w.length>1);
+  const out=[];
+  for(const f of sides){
+    const xs=f.map(p=>p.x),zs=f.map(p=>p.z);
+    scatter(Math.min(...xs),Math.max(...xs),Math.min(...zs),Math.max(...zs),5.5,q=>pip(q.x,q.z,f)&&ground(q.x,q.z)/EX+data.h.min>.8
+      &&!roofs.some(r=>Math.hypot(r.x-q.x,r.z-q.z)<9)&&!ways.some(w=>distToLine(q,w)<3),out);
+  }
+  return out;
+}
 // Contour lines every metre from the fine terrain (darker every 5 m), and the jetties
 function drawSite(){
   if(!box.site||!data)return;
@@ -2770,8 +2837,9 @@ function drawSite(){
     }
   };
   const at=(i,j)=>[(i/(NX-1)-.5)*box.w,z[j*NX+i]+min,(j/(NY-1)-.5)*box.h];
-  for(let j=0;j<NY-1;j++)for(let i=0;i<NX-1;i++){tri(at(i,j),at(i+1,j),at(i,j+1));tri(at(i+1,j),at(i+1,j+1),at(i,j+1))}
-  for(const [v,color,opacity] of [[thin,'#8a5a2e',.45],[bold,'#5c3414',.85]]){
+  const here=local(SITE.lat,SITE.lon), col=v=>Math.round((v/box.w+.5)*(NX-1)), row=v=>Math.round((v/box.h+.5)*(NY-1));
+  for(let j=Math.max(0,row(here.z-230));j<Math.min(NY-1,row(here.z+200));j++)for(let i=Math.max(0,col(here.x-200));i<Math.min(NX-1,col(here.x+200));i++){tri(at(i,j),at(i+1,j),at(i,j+1));tri(at(i+1,j),at(i+1,j+1),at(i,j+1))}
+  for(const [v,color,opacity] of [[thin,'#8a5a2e',.28],[bold,'#5c3414',.45]]){
     const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));
     const lines=new THREE.LineSegments(g,new THREE.LineBasicMaterial({color,transparent:true,opacity}));lines.name='contours';world.add(lines);
   }
@@ -2796,10 +2864,6 @@ async function loadArea(b){
   b.area=b.area||b.w*b.h;b.big=b.area>BIG_AREA;
   // At Råbukken the terrain gets a point every 1.2 m instead of every 10 m, and an aerial photo on top
   fineSite(b);
-  if(b.site){
-    if(!siteMap)siteMap=[$('url').value,$('layer').value];
-    $('url').value=AERIAL;$('layer').replaceChildren(new Option('World_Imagery'));
-  }else if(siteMap){$('url').value=siteMap[0];$('layer').replaceChildren(new Option(siteMap[1]));siteMap=null}
   $('load').disabled=true;drapeRun++;clearInterval(clock);
   try{
     const key=[b.W,b.S,b.E,b.Nn,b.ux,b.uy].map(n=>n.toFixed(5)).join(), warn=[];
@@ -3624,8 +3688,7 @@ function routeExit(q,dir,length){
 async function fetchArea(b){
   const soft=p=>p.catch(()=>null), save=$('detail').value==='saver', px=save?2.5e5:1.2e6;
   fineSite(b);
-  const [url,layer]=b.site?[AERIAL,'World_Imagery']:siteMap||[$('url').value.trim(),$('layer').value];
-  const picture=getMap(url,layer,save?768:2048,'1.1.1',b,true).then(img=>({img:blank(img)?null:img}));
+  const picture=save?getMap($('url').value.trim(),$('layer').value,768,'1.1.1',b,true).then(img=>({img:blank(img)?null:img})):mapImage(b,true);
   const [o,dtm,dom,nv,map]=await Promise.all([osm(b),raster('dtm',b,px),save?null:soft(raster('dom',b,px)),soft(nvdb(b)),soft(picture)]);
   const sea=o.some(e=>e.tags&&e.tags.natural==='coastline');
   return{b,h:fromRaster(b,dtm,sea),o:withSite(o,b),dom,dtm,nv,sea,img:map&&map.img};
