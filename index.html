@@ -114,7 +114,7 @@ aside{z-index:5;touch-action:pan-y;overscroll-behavior:contain}
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
-<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v33</small></summary>
+<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v34</small></summary>
 <progress id="bar" max="1" hidden></progress>
 <p id="status" role="status">If this message stays, the app isn’t running. Open the downloaded file in Chrome, Edge, Firefox or Safari on a computer.</p>
 <label for="street">Address or street in Norway (add “, town” to narrow)</label>
@@ -1482,7 +1482,7 @@ const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 
 const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
 // Houses with a fixed colour. Their positions come from the national address register.
 const greens={pts:[],asked:false};
-const tag=t=>$('ver').textContent='v33'+(t?' · '+t:'');
+const tag=t=>$('ver').textContent='v34'+(t?' · '+t:'');
 function findGreens(){
   if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
   greens.asked=true;
@@ -1755,6 +1755,17 @@ function house(rings,tags){
 const local=(lat,lon)=>{const e=(lon-box.lon)*box.kx,n=(lat-box.lat)*box.ky;return{x:e*box.ux+n*box.uy,z:e*box.uy-n*box.ux}};
 let EX=1; // terrain exaggeration, read once per build rather than at every height lookup
 function ground(x,z){
+  const p=data.patch;
+  if(p){
+    const u=((x/box.w+.5)*(NX-1)-p.i0)*p.k, v=((z/box.h+.5)*(NY-1)-p.j0)*p.k;
+    if(u>=0&&v>=0&&u<=p.nx-1&&v<=p.ny-1){
+      const i=Math.min(p.nx-2,u|0),j=Math.min(p.ny-2,v|0),a=u-i,c=v-j,k=j*p.nx+i,h=p.h;
+      return(a+c<=1?h[k]+(h[k+1]-h[k])*a+(h[k+p.nx]-h[k])*c:h[k+p.nx+1]+(h[k+p.nx]-h[k+p.nx+1])*(1-a)+(h[k+1]-h[k+p.nx+1])*(1-c))*EX;
+    }
+  }
+  return gridGround(x,z);
+}
+function gridGround(x,z){
   const fx=Math.max(0,Math.min(NX-1.001,(x/box.w+.5)*(NX-1))), fz=Math.max(0,Math.min(NY-1.001,(z/box.h+.5)*(NY-1)));
   const i=fx|0,j=fz|0,a=fx-i,c=fz-j,k=j*NX+i,h=data.h.z;
   // the same two triangles per cell as the terrain mesh
@@ -2145,6 +2156,7 @@ function build(){
   scene.remove(world);world=new THREE.Group();scene.add(world);
   for(const k of ['buildings','roads','lamps','trees','rails','lifts','water','wfs','street','pistes','plot'])world.add(groups[k]=new THREE.Group());
 
+  data.patch=null;data.patch=sitePatch();
   const {net,joints,nodes,tunnelZ,graded}=planRoads();
   roadNet={net,graded,idx:null};gps.framed=null; // a load moves the camera, so frame the car again
   const tg=new THREE.PlaneGeometry(box.w,box.h,NX-1,NY-1);tg.rotateX(-Math.PI/2);
@@ -2152,6 +2164,7 @@ function build(){
   for(let k=0;k<pos.count;k++)pos.setY(k,data.h.z[k]*$('exag').value);
   tg.computeVertexNormals();
   world.add(terrainMesh=new THREE.Mesh(tg,terrainMat));
+  drawPatch(tg);
   const ring=[];
   if(box.poly){
     const step=Math.max(4,Math.max(box.w,box.h)/150);
@@ -2736,20 +2749,6 @@ function fromRaster(b,r,sea){
     }
     z=out;
   }
-  if(b.site&&sea!==undefined){
-    // even out the small steps in the ground (about 2 m either way), leaving the shore and the sea as they are
-    const nx=b.nx,ny=b.ny,gap=b.w/(nx-1), passes=gap>4?0:Math.max(1,Math.round((2.3/gap)**2*2));
-    const land=v=>Number.isFinite(v)&&v>.4;
-    for(let p=0;p<passes;p++){
-      const from=z.slice();
-      for(let j=1;j<ny-1;j++)for(let i=1;i<nx-1;i++){
-        const k=j*nx+i;if(!land(from[k]))continue;
-        let sum=0,weight=0;
-        for(let y=-1;y<=1;y++)for(let x=-1;x<=1;x++){const v=from[k+y*nx+x];if(land(v)){const w=(x?1:2)*(y?1:2);sum+=v*w;weight+=w}}
-        z[k]=sum/weight;
-      }
-    }
-  }
   const ok=z.filter(Number.isFinite), min=ok.length?ok.reduce((a,v)=>Math.min(a,v),Infinity):0;
   return {min,z:z.map(v=>Number.isFinite(v)?v-min:0)};
 }
@@ -2768,11 +2767,8 @@ const SITE={lat:59.07193,lon:11.40193,cross:[540,1170],m:.175,
 let siteFit=null;
 const siteAt=(p,f=siteFit||{m:SITE.m,e:0,n:0})=>({lat:SITE.lat+((SITE.cross[1]-p[1])*f.m+f.n)/111320,lon:SITE.lon+((p[0]-SITE.cross[0])*f.m+f.e)/(111320*Math.cos(SITE.lat*Math.PI/180))});
 const hasSite=b=>SITE.lat>b.S&&SITE.lat<b.Nn&&SITE.lon>b.W&&SITE.lon<b.E;
-// a finer terrain grid for an area that holds the site
-function fineSite(b){
-  b.site=hasSite(b);if(!b.site)return;
-  b.nx=Math.round(b.w/1.2);b.ny=Math.round(b.h/1.2);const k=Math.sqrt(36e4/(b.nx*b.ny));if(k<1){b.nx=Math.round(b.nx*k);b.ny=Math.round(b.ny*k)}
-}
+// marks an area that holds the site
+function fineSite(b){b.site=hasSite(b)}
 const middle=ring=>({lat:ring.reduce((a,q)=>a+q.lat,0)/ring.length,lon:ring.reduce((a,q)=>a+q.lon,0)/ring.length});
 // Size and exact position of the tracing, from how its houses fit those already in OpenStreetMap
 function fitSite(houses){
@@ -2824,10 +2820,47 @@ function siteTrees(){
   }
   return out;
 }
+// The peninsula's ground, a height every metre straight from Kartverket's 1 m laser model (the source of the map's
+// contour lines), whatever the size of the area around it. Its outer edge joins the coarser ground without a gap.
+function sitePatch(){
+  if(!box.site||!data.dtm)return null;
+  const r=data.dtm, here=local(SITE.lat,SITE.lon), gx=box.w/(NX-1), gz=box.h/(NY-1);
+  const col=x=>Math.max(0,Math.min(NX-1,Math.round((x/box.w+.5)*(NX-1)))), row=z=>Math.max(0,Math.min(NY-1,Math.round((z/box.h+.5)*(NY-1))));
+  const i0=col(here.x-170),i1=col(here.x+170),j0=row(here.z-190),j1=row(here.z+230);
+  if(i1-i0<1||j1-j0<1)return null;
+  const k=Math.max(1,Math.ceil(Math.max(gx,gz)/1.05)), nx=(i1-i0)*k+1, ny=(j1-j0)*k+1, h=new Float32Array(nx*ny);
+  const at=(x,z)=>{ // between the four nearest points of the height model
+    const {e,n}=toENU(x,z), u=Math.max(0,Math.min(r.w-1.001,(e/box.aw+.5)*r.w-.5)), v=Math.max(0,Math.min(r.h-1.001,(-n/box.ah+.5)*r.h-.5));
+    const i=u|0,j=v|0,a=u-i,c=v-j;let sum=0,weight=0;
+    for(const [q,w] of [[j*r.w+i,(1-a)*(1-c)],[j*r.w+i+1,a*(1-c)],[(j+1)*r.w+i,(1-a)*c],[(j+1)*r.w+i+1,a*c]]){const y=r.v[q];if(y>-100&&y<3000){sum+=y*w;weight+=w}}
+    return weight>.5?sum/weight:NaN;
+  };
+  for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){
+    const x=((i0+i/k)/(NX-1)-.5)*box.w, z=((j0+j/k)/(NY-1)-.5)*box.h, rough=gridGround(x,z)/EX;
+    let fine=at(x,z);
+    fine=fine>.15?fine-data.h.min:data.sea?-1.5-data.h.min:Number.isFinite(fine)?fine-data.h.min:rough;
+    const edge=Math.min(i/k*gx,(nx-1-i)/k*gx,j/k*gz,(ny-1-j)/k*gz), t=Math.min(1,edge/6);
+    h[j*nx+i]=rough+(fine-rough)*t;
+  }
+  return{i0,i1,j0,j1,k,nx,ny,h};
+}
+// cuts the coarse ground away under the patch and puts the fine ground there
+function drawPatch(tg){
+  const p=data.patch;if(!p)return;
+  const old=tg.index.array, keep=[];
+  for(let j=0;j<NY-1;j++)for(let i=0;i<NX-1;i++)if(i<p.i0||i>=p.i1||j<p.j0||j>=p.j1){const c=(j*(NX-1)+i)*6;for(let n=0;n<6;n++)keep.push(old[c+n])}
+  tg.setIndex(keep);
+  const w=(p.i1-p.i0)/(NX-1)*box.w, d=(p.j1-p.j0)/(NY-1)*box.h, g=new THREE.PlaneGeometry(w,d,p.nx-1,p.ny-1);g.rotateX(-Math.PI/2);
+  g.translate((p.i0/(NX-1)-.5)*box.w+w/2,0,(p.j0/(NY-1)-.5)*box.h+d/2);
+  const pos=g.attributes.position, uv=g.attributes.uv;
+  for(let n=0;n<pos.count;n++){pos.setY(n,p.h[n]*EX);uv.setXY(n,pos.getX(n)/box.w+.5,.5-pos.getZ(n)/box.h)}
+  g.computeVertexNormals();
+  const mesh=new THREE.Mesh(g,terrainMat);mesh.name='patch';world.add(mesh);
+}
 // Contour lines every metre from the fine terrain (darker every 5 m), and the jetties
 function drawSite(){
   if(!box.site||!data)return;
-  const {z,min}=data.h, thin=[], bold=[];
+  const {min}=data.h, thin=[], bold=[];
   const tri=(a,b,c)=>{
     const lo=Math.min(a[1],b[1],c[1]),hi=Math.max(a[1],b[1],c[1]);
     for(let l=Math.max(1,Math.ceil(lo));l<=hi;l++){
@@ -2837,9 +2870,12 @@ function drawSite(){
     }
   };
   const at=(i,j)=>[(i/(NX-1)-.5)*box.w,z[j*NX+i]+min,(j/(NY-1)-.5)*box.h];
-  const here=local(SITE.lat,SITE.lon), col=v=>Math.round((v/box.w+.5)*(NX-1)), row=v=>Math.round((v/box.h+.5)*(NY-1));
-  for(let j=Math.max(0,row(here.z-230));j<Math.min(NY-1,row(here.z+200));j++)for(let i=Math.max(0,col(here.x-200));i<Math.min(NX-1,col(here.x+200));i++){tri(at(i,j),at(i+1,j),at(i,j+1));tri(at(i+1,j),at(i+1,j+1),at(i,j+1))}
-  for(const [v,color,opacity] of [[thin,'#8a5a2e',.28],[bold,'#5c3414',.45]]){
+  const p=data.patch;
+  if(p){
+    const at=(i,j)=>[((p.i0+i/p.k)/(NX-1)-.5)*box.w,p.h[j*p.nx+i]+min,((p.j0+j/p.k)/(NY-1)-.5)*box.h];
+    for(let j=0;j<p.ny-1;j++)for(let i=0;i<p.nx-1;i++){const a=at(i,j),b=at(i+1,j),c=at(i,j+1),d=at(i+1,j+1);tri(a,b,c);tri(b,d,c)}
+  }
+  for(const [v,color,opacity] of [[thin,'#8a5a2e',.45],[bold,'#5c3414',.8]]){
     const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));
     const lines=new THREE.LineSegments(g,new THREE.LineBasicMaterial({color,transparent:true,opacity}));lines.name='contours';world.add(lines);
   }
