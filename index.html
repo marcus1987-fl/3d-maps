@@ -114,7 +114,7 @@ aside{z-index:5;touch-action:pan-y;overscroll-behavior:contain}
 <select id="destmode" aria-label="Route type"><option value="shortest">Shortest route</option><option value="fastest">Quickest route</option></select><button id="destclear" hidden>Remove route</button></div>
 <div id="destinfo" class="gpsnote" role="status" hidden></div><div id="gpsmsg" role="status" hidden></div></div>
 <aside>
-<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v39</small></summary>
+<details open><summary><span style="font-size:20px">Street in 3D</span> <small id="ver">v40</small></summary>
 <progress id="bar" max="1" hidden></progress>
 <p id="status" role="status">If this message stays, the app isn’t running. Open the downloaded file in Chrome, Edge, Firefox or Safari on a computer.</p>
 <label for="street">Address or street in Norway (add “, town” to narrow)</label>
@@ -139,6 +139,10 @@ aside{z-index:5;touch-action:pan-y;overscroll-behavior:contain}
 <label><input type="checkbox" data-g="pistes" checked> Cross-country tracks (winter mode)</label>
 <label><input type="checkbox" data-g="street" checked> Fences, walls and street furniture</label>
 <label><input type="checkbox" id="xray"> See through the terrain (shows tunnels)</label>
+<label><input type="checkbox" id="cont"> Contour lines on the map</label>
+<label>Background under contour lines<select id="cback"><option value="surface" selected>Coloured by surface type</option><option value="blank">Blank</option></select></label>
+<label>Contour interval on the map<select id="cstep"><option value="0.5">0.5 m</option><option value="1" selected>1 m</option><option value="2">2 m</option><option value="5">5 m</option></select></label>
+<small>Surface colours: dark green forest, light green grass and parks, yellow fields, beige residential, violet commercial and industry, grey rock, blue water, brown buildings.</small>
 <label>Minimum rock cover over tunnels (m)<input id="cover" type="number" min="0" max="50" value="5"></label>
 <label><input type="checkbox" data-g="lifts" checked> Ski lifts and power lines</label>
 <label>Tree limit<select id="trees"><option value="1500">1,500</option><option value="5000">5,000</option><option value="15000" selected>15,000</option><option value="1e9">No limit</option></select></label>
@@ -1506,7 +1510,7 @@ const HERREGARD='#8b8a58'; // an on-screen likeness of Herregårdsgrønn (Jotun 
 const paints=new Map(), paint_=color=>{let m=paints.get(color);if(!m)paints.set(color,m=new THREE.MeshLambertMaterial({color,side:THREE.DoubleSide,flatShading:true}));return m};
 // Houses with a fixed colour. Their positions come from the national address register.
 const greens={pts:[],asked:false};
-const tag=t=>$('ver').textContent='v39'+(t?' · '+t:'');
+const tag=t=>$('ver').textContent='v40'+(t?' · '+t:'');
 function findGreens(){
   if(greens.asked||box.lat<59.8||box.lat>60.05||box.lon<10.6||box.lon>11)return;
   greens.asked=true;
@@ -1808,17 +1812,85 @@ function xray(){
   if(!terrainMat)return;
   const on=$('xray').checked;terrainMat.transparent=on;terrainMat.opacity=on?.35:1;terrainMat.depthWrite=!on;terrainMat.needsUpdate=true;
 }
+// ---- the coloured background under the contour lines
+const SURFACES=[[/forest|^wood$/,'#9cc58c'],[/scrub|heath/,'#bcd3a0'],[/wetland/,'#b4d3c3'],[/water|reservoir|riverbank|basin/,'#9cc6ea'],[/farmland|farmyard|orchard|allotments/,'#f0dfa0'],
+  [/grass|meadow|park|pitch|golf|recreation|village_green|cemetery|garden|playground/,'#c9e0a4'],[/residential/,'#e3d6c8'],[/commercial|retail|industrial|parking|railway|construction/,'#d6cbdc'],[/rock|scree|quarry|shingle/,'#c6c3bd'],[/sand|beach/,'#f3e3ac']];
+const surfaceOf=t=>{for(const v of [t.natural,t.landuse,t.leisure,t.waterway,t.amenity]){if(!v)continue;const hit=SURFACES.find(s=>s[0].test(v));if(hit)return hit[1]}return null};
+const ringsOf=e=>e.geometry?[e.geometry]:joinRings((e.members||[]).filter(m=>m.geometry&&m.geometry.length>1).map(m=>m.geometry.map(q=>local(q.lat,q.lon))));
+async function fetchSurfaces(d){
+  if(d.surfaces||d.surfacesAsked||Math.max(box.w,box.h)>6000||!d.osm.length)return;
+  d.surfacesAsked=true;
+  const a=toLL(-box.w/2,-box.h/2),b=toLL(box.w/2,box.h/2), bb=[Math.min(a.lat,b.lat),Math.min(a.lon,b.lon),Math.max(a.lat,b.lat),Math.max(a.lon,b.lon)].map(v=>v.toFixed(4)).join(',');
+  const q=`[out:json][timeout:40];(way[landuse](${bb});relation[landuse](${bb});way[natural](${bb});relation[natural](${bb});way[leisure](${bb});relation[leisure](${bb});way[amenity=parking](${bb}););out geom;`, key='surf:'+bb;
+  let els=await idb.get(key);
+  for(const host of ['https://overpass-api.de','https://overpass.private.coffee']){
+    if(els)break;
+    try{els=(await json(host+'/api/interpreter',{method:'POST',body:new URLSearchParams({data:q}),signal:AbortSignal.timeout(40000)})).elements;idb.put(key,els)}catch(e){console.warn(e)}
+  }
+  if(!els){d.surfacesAsked=false;return}
+  d.surfaces=els;if(d===data)paintSurfaces();
+}
+function paintSurfaces(){
+  const sc=Math.min(2,2048/Math.max(box.w,box.h)), c=document.createElement('canvas');c.width=Math.max(1,Math.round(box.w*sc));c.height=Math.max(1,Math.round(box.h*sc));
+  const g=c.getContext('2d');g.fillStyle='#ece9da';g.fillRect(0,0,c.width,c.height);
+  g.setTransform(sc,0,0,sc,c.width/2,c.height/2);g.lineCap=g.lineJoin='round';
+  const pts=line=>line.map(q=>q.lat===undefined?q:local(q.lat,q.lon));
+  const path=lines=>{g.beginPath();for(const l of lines){pts(l).forEach((q,i)=>i?g.lineTo(q.x,q.z):g.moveTo(q.x,q.z));g.closePath()}};
+  const size=line=>{const p=pts(line);return Math.abs(p.reduce((n,q,i)=>{const r=p[(i+1)%p.length];return n+q.x*r.z-r.x*q.z},0))};
+  const areas=[];
+  for(const e of (data.surfaces||[]).concat(data.osm)){
+    const t=e.tags||{}, color=!t.building&&!t.highway&&!/^(river|stream|canal)$/.test(t.waterway||'')&&t.natural!=='coastline'&&surfaceOf(t);
+    if(!color)continue;
+    const rings=ringsOf(e).filter(r=>r.length>3);if(rings.length)areas.push({rings,color,a:Math.max(...rings.map(size))});
+  }
+  areas.sort((a,b)=>b.a-a.a); // small areas on top of large ones
+  for(const a of areas){path(a.rings);g.fillStyle=a.color;g.fill('evenodd')}
+  const stroke=(list,w,color)=>{g.beginPath();pts(list).forEach((q,i)=>i?g.lineTo(q.x,q.z):g.moveTo(q.x,q.z));g.lineWidth=w;g.strokeStyle=color;g.stroke()};
+  for(const l of (data.water&&data.water.lines)||[])stroke(l.p,l.w,'#9cc6ea');
+  for(const w of (roadNet&&roadNet.net)||[])if(w.t.tunnel!=='yes')stroke(w.p,w.half*2,w.rail?'#77706a':'#a9a7a4');
+  for(const e of data.osm)if(e.tags&&e.tags.building){const rings=ringsOf(e).filter(r=>r.length>3);if(rings.length){path(rings);g.fillStyle='#b9805c';g.fill('evenodd')}}
+  if(contourU.uSurf.value)contourU.uSurf.value.dispose();
+  const tex=new THREE.CanvasTexture(c);tex.anisotropy=8;contourU.uSurf.value=tex;
+}
+function updateContours(){
+  const on=$('cont').checked, coloured=on&&$('cback').value==='surface';
+  contourU.uCon.value=on?1:0;contourU.uBlank.value=coloured?0:1;
+  if(!box||!data||!data.h)return;
+  contourU.uStep.value=+$('cstep').value;contourU.uMin.value=data.h.min;contourU.uEx.value=EX;contourU.uSea.value=data.sea?1:0;contourU.uSize.value.set(box.w,box.h);
+  if(coloured){paintSurfaces();fetchSurfaces(data).catch(e=>console.warn(e))}
+}
+for(const id of ['cont','cback','cstep']){
+  try{const v=localStorage.getItem(id);if(v!==null){if(id==='cont')$(id).checked=v==='1';else $(id).value=v}}catch(e){}
+  $(id).onchange=()=>{try{localStorage.setItem(id,id==='cont'?($(id).checked?'1':'0'):$(id).value)}catch(e){}updateContours()};
+}
 // winter: snow on the terrain and ice on the water, switched without rebuilding
 const snowU={value:0}, iceU={value:0};
+// contour lines are drawn by the ground's own shader, so they follow every metre of the fine ground
+const contourU={uCon:{value:0},uBlank:{value:0},uSea:{value:0},uStep:{value:1},uMin:{value:0},uEx:{value:1},uSize:{value:new THREE.Vector2(1,1)},uSurf:{value:null}};
+const CONTOUR_GLSL=`
+if(uCon>0.5){
+  float e=vUp/uEx+uMin;
+  vec3 c=uBlank>0.5?vec3(.94,.93,.89):texture2D(uSurf,vec2(vOut.x/uSize.x+.5,.5-vOut.y/uSize.y)).rgb;
+  bool sea=uSea>0.5&&e<.3;
+  if(sea)c=vec3(.61,.78,.92);
+  float f=e/uStep, w=fwidth(f);
+  if(!sea&&w>.0005){
+    float minor=(1.-smoothstep(.4,1.3,abs(fract(f-.5)-.5)/w))*(1.-smoothstep(.25,.6,w));
+    float major=1.-smoothstep(1.,2.,abs(fract(f/5.-.5)-.5)/(w/5.));
+    c=mix(c,vec3(.45,.30,.18),max(minor*.6,major*.95));
+  }
+  diffuseColor.rgb=c;
+}`;
 function cutToOutline(mat,poly){
   const ground_=!!mat.isMeshLambertMaterial;
+  if(ground_)mat.extensions={derivatives:true};
   mat.onBeforeCompile=sh=>{
     const pts=Array.from({length:128},(_,i)=>poly&&poly[i]?new THREE.Vector2(poly[i].x,poly[i].z):new THREE.Vector2());
     sh.uniforms.uPoly={value:pts};sh.uniforms.uCount={value:poly?Math.min(128,poly.length):0};
-    if(ground_){Object.assign(sh.uniforms,portalU);sh.uniforms.uSnow=mat.userData.snow?snowU:{value:0};
-      sh.fragmentShader=sh.fragmentShader.replace('#include <map_fragment>','#include <map_fragment>\ndiffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.95,.98),uSnow*.82);')}
+    if(ground_){Object.assign(sh.uniforms,portalU,contourU);sh.uniforms.uSnow=mat.userData.snow?snowU:{value:0};
+      sh.fragmentShader=sh.fragmentShader.replace('#include <map_fragment>','#include <map_fragment>\ndiffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.95,.98),uSnow*.82*(1.-uCon));'+CONTOUR_GLSL)}
     sh.vertexShader='varying vec2 vOut;varying float vUp;\n'+sh.vertexShader.replace('#include <begin_vertex>','vOut=position.xz;vUp=position.y;\n#include <begin_vertex>');
-    sh.fragmentShader='uniform vec2 uPoly[128];uniform int uCount;varying vec2 vOut;varying float vUp;\n'+(ground_?'uniform float uSnow;uniform sampler2D uPortal;uniform vec2 uPortalSize;uniform float uPortalOn;\n':'')+sh.fragmentShader.replace('#include <clipping_planes_fragment>',`#include <clipping_planes_fragment>
+    sh.fragmentShader='uniform vec2 uPoly[128];uniform int uCount;varying vec2 vOut;varying float vUp;\n'+(ground_?'uniform float uCon,uBlank,uSea,uStep,uMin,uEx;uniform vec2 uSize;uniform sampler2D uSurf;uniform float uSnow;uniform sampler2D uPortal;uniform vec2 uPortalSize;uniform float uPortalOn;\n':'')+sh.fragmentShader.replace('#include <clipping_planes_fragment>',`#include <clipping_planes_fragment>
       if(uCount>0){bool ins=false;
         for(int i=0;i<128;i++){if(i>=uCount)break;int j=i==0?uCount-1:i-1;vec2 a=uPoly[i],b=uPoly[j];
           if((a.y>vOut.y)!=(b.y>vOut.y)&&vOut.x<(b.x-a.x)*(vOut.y-a.y)/(b.y-a.y)+a.x)ins=!ins;}
@@ -2422,7 +2494,7 @@ function build(){
     lamps.forEach((l,i)=>{const y=ground(l.x,l.z);o.position.set(l.x,y+3,l.z);o.updateMatrix();poles.setMatrixAt(i,o.matrix);o.position.y=y+6.3;o.updateMatrix();bulbs.setMatrixAt(i,o.matrix)});
     poles.frustumCulled=bulbs.frustumCulled=false;groups.lamps.add(poles,bulbs);
   }
-  drawStreet(net);drawTrees();drawWfs();toggle();setTimeout(drawPlot);
+  drawStreet(net);drawTrees();updateContours();drawWfs();toggle();setTimeout(drawPlot);
   say(fineNote(box)+data.warn.map(w=>w+'\n').join('')+(box.big?'Large area: simplified, with flat-roofed houses and only mapped trees.\n':'')+`${groups.buildings.userData.n||0} houses, ${groups.buildings.userData.m||0} with measured heights and roofs\n${data.nvdb&&(data.nvdb.segs.length||data.nvdb.widths.length)?'NVDB: '+data.nvdb.segs.length+' road segments with heights, '+data.nvdb.widths.length+' width records\n':''}${groups.water.userData.n?groups.water.userData.n+' water areas\n':''}${groups.roads.userData.br||groups.roads.userData.tn?(groups.roads.userData.br||0)+' bridges and '+(groups.roads.userData.tn||0)+' tunnels ('+(groups.roads.userData.real||0)+' with NVDB heights, '+(groups.roads.userData.guess||0)+' estimated)\n':''}${groups.rails.userData.n?groups.rails.userData.n+' railway pieces\n':''}${groups.lifts.userData.n?groups.lifts.userData.n+' lifts and power lines\n':''}${groups.street.userData.lines||groups.street.userData.things?groups.street.userData.lines+' fences and walls, '+groups.street.userData.things+' pieces of street furniture\n':''}${groups.trees.userData.n} trees${groups.trees.userData.total>groups.trees.userData.n?' of '+groups.trees.userData.total+' found':''} (${groups.trees.userData.info})\n${real?real+' mapped lampposts':lamps.length+' estimated lampposts (none mapped here, so placed every 30 m)'}\nLowest ground: ${Math.round(data.h.min)} m above sea level\n${parts().name} is marked with orange edges.\nMap © Kartverket. Houses, roads and lamps © OpenStreetMap contributors. Bridges and tunnels: NVDB, Statens vegvesen, where available.`);
 }
 
@@ -2650,8 +2722,18 @@ function drawTrees(){
   }
   if(drawn)groups.trees.userData.info+=', '+drawn+' from mapped forest';
   // none in lakes, rivers, streams or the sea (islands keep theirs); the margin covers the width of the crown
-  const wet=waterTest();let dry=0;
-  for(const t of found)if(wet(t.x,t.z,Math.min(3.4,Math.max(1.1,t.h*.2)))===null)found[dry++]=t;
+  const wet=waterTest(), ways=((roadNet&&roadNet.net)||[]).filter(w=>w.t.tunnel!=='yes').map(w=>({p:w.p,half:w.half})), roads=lineIndex(ways,20);
+  const areas=data.osm.filter(e=>e.tags&&(e.tags.natural==='water'||e.tags.waterway==='riverbank')&&!e.tags.tunnel).map(e=>ringsOf(e).map(r=>r.map(q=>q.lat===undefined?q:local(q.lat,q.lon))).filter(r=>r.length>3));
+  // the height model itself: at sea level or without a height means water
+  const low=q=>{if(!dtm)return false;const {e,n}=toENU(q.x,q.z), i=Math.floor((e/box.aw+.5)*dtm.w), j=Math.floor((-n/box.ah+.5)*dtm.h);return i>=0&&j>=0&&i<dtm.w&&j<dtm.h&&!(dtm.v[j*dtm.w+i]>.25)};
+  let dry=0;
+  for(const t of found){
+    const r=Math.min(3.4,Math.max(1.1,t.h*.2));
+    if(wet(t.x,t.z,r)!==null||low(t))continue;
+    if(areas.some(rings=>rings.reduce((inside_,ring)=>pip(t.x,t.z,ring)?!inside_:inside_,false)))continue;
+    if(roads(t,16,(ln,i,tt,d)=>d<ln.half+r*.9?d:null))continue;
+    found[dry++]=t;
+  }
   found.length=dry;
   // Thin evenly across the whole area, so no part is left bare
   const limit=+$('trees').value, total=found.length;
